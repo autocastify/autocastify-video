@@ -52,6 +52,7 @@ autocastify `DeclarativeVideo`(요소 ref·box·motion·프레임)를 출발점�
 }
 ```
 
+- 구조 검사용 JSON Schema: `schema/videodoc.v1.schema.json`, 예시 문서: `examples/intro-first.json`(ajv로 통과·잘못된 프리셋 거절 확인함). 스키마는 언어와 무관한 계약이며 의미 검사(소재 존재·글리프·박스 범위)는 엔진이 한다.
 - 좌표 단위는 문서 해상도의 픽셀, 시간은 초(검증 시 프레임으로 바꿔 반올림 규칙을 고정한다).
 - 요소 종류 첫 판: `text`·`shape`·`image`. 효과 첫 판: `shake`·`flash`·`grade`·`zoom`. 목록은 `docs/reference-techniques.md`가 소유한다.
 - 검증(렌더 전): JSON 스키마 · 소재 파일 존재·길이(`in/out` 범위) · 서체에 글리프가 있는지(한글) · 박스가 화면 안인지 · 장면 길이 합 = 전체 길이.

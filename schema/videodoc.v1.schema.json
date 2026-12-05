@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "autocastify-video/videodoc.v1",
+  "title": "VideoDoc v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "fps", "width", "height", "sources", "scenes"],
+  "properties": {
+    "version": { "const": 1 },
+    "fps": { "type": "integer", "enum": [24, 25, 30, 60] },
+    "width": { "type": "integer", "minimum": 16, "maximum": 3840 },
+    "height": { "type": "integer", "minimum": 16, "maximum": 3840 },
+    "theme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": { "type": "object", "additionalProperties": { "$ref": "#/$defs/color" } },
+        "font": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "sources": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "path"],
+        "properties": {
+          "kind": { "enum": ["video", "image"] },
+          "path": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "scenes": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/scene" } }
+  },
+  "$defs": {
+    "color": { "type": "string", "pattern": "^(#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?|\\$[a-zA-Z][a-zA-Z0-9_-]*)$" },
+    "seconds": { "type": "number", "minimum": 0 },
+    "scene": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "seconds"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$" },
+        "seconds": { "type": "number", "exclusiveMinimum": 0 },
+        "transition": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "enum": ["cut", "fade", "flash"] },
+            "seconds": { "$ref": "#/$defs/seconds" }
+          }
+        },
+        "background": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "color": { "$ref": "#/$defs/color" },
+            "clip": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["source", "in"],
+              "properties": {
+                "source": { "type": "string" },
+                "in": { "$ref": "#/$defs/seconds" },
+                "out": { "$ref": "#/$defs/seconds" },
+                "speed": { "type": "number", "exclusiveMinimum": 0, "maximum": 8, "default": 1 },
+                "fit": { "enum": ["cover", "contain"], "default": "cover" },
+                "focus": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["x", "y"],
+                  "properties": {
+                    "x": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "y": { "type": "number", "minimum": 0, "maximum": 1 }
+                  }
+                },
+                "zoom": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["from", "to"],
+                  "properties": {
+                    "from": { "type": "number", "minimum": 1 },
+                    "to": { "type": "number", "minimum": 1 }
+                  }
+                }
+              }
+            },
+            "grade": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "contrast": { "type": "number", "minimum": 0, "maximum": 3 },
+                "saturation": { "type": "number", "minimum": 0, "maximum": 3 },
+                "vignette": { "type": "number", "minimum": 0, "maximum": 1 }
+              }
+            }
+          }
+        },
+        "effects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "atSeconds"],
+            "properties": {
+              "kind": { "enum": ["shake", "flash"] },
+              "atSeconds": { "$ref": "#/$defs/seconds" },
+              "frames": { "type": "integer", "minimum": 1, "maximum": 60 },
+              "amplitude": { "type": "number", "minimum": 0, "maximum": 100 }
+            }
+          }
+        },
+        "elements": { "type": "array", "items": { "$ref": "#/$defs/element" } }
+      }
+    },
+    "element": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "box"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$" },
+        "kind": { "enum": ["text", "shape", "image"] },
+        "value": { "type": "string" },
+        "source": { "type": "string" },
+        "box": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y", "w", "h"],
+          "properties": {
+            "x": { "type": "number" }, "y": { "type": "number" },
+            "w": { "type": "number", "exclusiveMinimum": 0 },
+            "h": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "style": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "font": { "type": "string" },
+            "size": { "type": "number", "exclusiveMinimum": 0 },
+            "weight": { "enum": [400, 500, 700, 900] },
+            "color": { "$ref": "#/$defs/color" },
+            "align": { "enum": ["left", "center", "right"] },
+            "lineHeight": { "type": "number", "exclusiveMinimum": 0 },
+            "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+            "stroke": {
+              "type": "object", "additionalProperties": false, "required": ["color", "width"],
+              "properties": { "color": { "$ref": "#/$defs/color" }, "width": { "type": "number", "minimum": 0 } }
+            },
+            "shadow": {
+              "type": "object", "additionalProperties": false, "required": ["color"],
+              "properties": {
+                "dx": { "type": "number" }, "dy": { "type": "number" },
+                "blur": { "type": "number", "minimum": 0 }, "color": { "$ref": "#/$defs/color" }
+              }
+            }
+          }
+        },
+        "motion": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["preset"],
+          "properties": {
+            "preset": { "enum": ["fade-up", "scale-in", "slide-left", "slide-right", "fade"] },
+            "delay": { "$ref": "#/$defs/seconds" },
+            "duration": { "type": "number", "exclusiveMinimum": 0 },
+            "stagger": { "enum": ["none", "char"] }
+          }
+        },
+        "visible": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "fromSeconds": { "$ref": "#/$defs/seconds" }, "seconds": { "type": "number", "exclusiveMinimum": 0 } }
+        },
+        "layer": { "type": "integer" }
+      }
+    }
+  }
+}
