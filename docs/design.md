@@ -1,0 +1,120 @@
+# 설계 — autocastify-video (네이티브 영상 합성 엔진)
+
+> 상태: 설계 1판(2026-12-06). 언어·라이브러리 선택은 **시험 구현 뒤 확정**이다(§5). 이 문서는 현행 설계만 담고 할 일은 `docs/tasks/`가 소유한다.
+
+## 1. 목적과 원칙
+
+JSON 장면 문서 하나에서 게임 소개 영상 수준의 MP4를 **화면 없이** 직접 그리는 네이티브 합성기. Remotion(브라우저 화면 녹화 방식)보다 화질·제어·속도를 높이고, AI가 문서를 정밀하게 다루게 한다. autocastify와 연동하며 Remotion과 병행하다가 새 엔진이 다 맡으면 Remotion을 버린다.
+
+| 원칙 | 근거 |
+|---|---|
+| **엔진이 그릴 수 있는 것이 곧 스키마다.** JSON에 코드·식을 넣지 않는다 | AI가 문서를 짓고 검증할 수 있어야 한다(autocastify `design-declarative-composition.md` §2와 같다) |
+| **렌더 전에 거절한다.** 검증 단계가 렌더 실패의 대부분을 막는다 | 긴 렌더 뒤에 실패하면 비용이 크다 |
+| **CPU만으로 끝까지 돈다.** GPU는 켜고 끄는 뒷단 | GPU 카드가 아직 연결되지 않았다. 기다리며 멈추지 않는다 |
+| **같은 문서 + 같은 소재 = 같은 프레임.** 프레임 정확·결정적 | 병행 기간에 Remotion과 프레임 단위로 비교하고, 재현으로 결함을 가른다 |
+| **사람용 편집 화면은 만들지 않는다.** | 제어 대상은 AI다 |
+| **새 표현은 새 엔진에만 더한다.** Remotion 쪽은 유지만 | 병행 기간 동안 두 벌을 키우지 않는다 |
+
+## 2. 한계 — 엔진만으로 안 나오는 것
+
+「게임 소개 영상 수준」은 ① 엔진 표현 ② 편집 판단(어디를 어디서 자르나 — 문서를 짓는 AI 쪽) ③ 원본 게임 영상 화질 ④ 소리(음악·박자)의 곱이다. 합성 엔진은 ①만 맡는다. 새 CG·실사 연출은 못 만든다 — 닿는 곳은 「있는 게임 영상을 잘 편집한 소개 영상」이다. 소리는 첫 판에 원본 영상 소리·기존 내레이션까지만.
+
+## 3. 입력 — 장면 문서 `VideoDoc` (JSON, v1)
+
+autocastify `DeclarativeVideo`(요소 ref·box·motion·프레임)를 출발점으로, 영상 소재(컷·속도·줌)와 효과를 넓힌 꼴. 필드는 시험 구현 때 확정하며 아래는 첫 판 어휘다.
+
+```jsonc
+{
+  "version": 1,
+  "fps": 30, "width": 1080, "height": 1920,          // 가로(1920x1080)도 허용
+  "theme": { "color": { "accent": "#ffd23f" }, "font": { "display": "Pretendard-Bold" } },
+  "sources": { "game": { "kind": "video", "path": "assets/game.mp4" } },
+  "scenes": [{
+    "id": "s1", "seconds": 3.0,
+    "transition": { "kind": "fade", "seconds": 0.4 },           // cut | fade | flash
+    "background": {
+      "clip": { "source": "game", "in": 12.0, "out": 15.0, "speed": 1.0,
+                "fit": "cover", "focus": { "x": 0.5, "y": 0.5 },
+                "zoom": { "from": 1.0, "to": 1.08 } },          // 느린 줌
+      "grade": { "contrast": 1.1, "saturation": 1.15, "vignette": 0.25 }
+    },
+    "effects": [{ "kind": "shake", "atSeconds": 1.2, "frames": 4, "amplitude": 8 }],
+    "elements": [{
+      "id": "title", "kind": "text", "value": "새로운 모험이 시작된다",
+      "box": { "x": 60, "y": 1200, "w": 960, "h": 240 },
+      "style": { "font": "display", "size": 96, "weight": 700, "color": "$accent",
+                 "align": "center", "stroke": { "color": "#000", "width": 6 },
+                 "shadow": { "dx": 0, "dy": 6, "blur": 12, "color": "#0008" } },
+      "motion": { "preset": "scale-in", "delay": 0.3, "duration": 0.6, "stagger": "char" },
+      "visible": { "fromSeconds": 0.3 }
+    }]
+  }]
+}
+```
+
+- 좌표 단위는 문서 해상도의 픽셀, 시간은 초(검증 시 프레임으로 바꿔 반올림 규칙을 고정한다).
+- 요소 종류 첫 판: `text`·`shape`·`image`. 효과 첫 판: `shake`·`flash`·`grade`·`zoom`. 목록은 `docs/reference-techniques.md`가 소유한다.
+- 검증(렌더 전): JSON 스키마 · 소재 파일 존재·길이(`in/out` 범위) · 서체에 글리프가 있는지(한글) · 박스가 화면 안인지 · 장면 길이 합 = 전체 길이.
+
+## 4. 엔진 구조
+
+```mermaid
+flowchart LR
+  doc["VideoDoc JSON"] --> validate["검증"]
+  validate --> plan["프레임 계획<br>(프레임 n → 어느 소재 t·무슨 요소)"]
+  plan --> decode["디코드<br>(ffmpeg 파이프, 프레임 정확)"]
+  decode --> comp["합성기<br>(클립·그레이드·글자·모션·효과)"]
+  comp --> enc["인코드<br>(ffmpeg 파이프 → MP4)"]
+  comp -. PNG .-> png["프레임 PNG"]
+  comp --- backend{{"그리기 뒷단<br>cpu(기본) · gpu(선택)"}}
+```
+
+- **디코드·인코드는 ffmpeg 프로세스와 rawvideo 파이프**로 한다(코덱 구현을 만들지 않는다). 디코드는 소재마다 `-ss`+프레임 정확 구간 요청, 인코드는 `libx264`(CPU) 기본, GPU 연결 뒤 `h264_nvenc`를 옵션으로.
+- 합성기는 프레임 하나를 RGBA 버퍼에 그린다. 순서: 배경 클립(fit·줌·흔들림) → 색 보정 → 요소(레이어 순) → 전환(앞뒤 장면 혼합) → 플래시.
+- 모션은 프레임 번호 → 값의 순수 함수(프리셋 곡선). 같은 프레임은 언제나 같은 값이다.
+- 글자 조판: 한글 포함 서체 파일을 엔진이 직접 읽어 글리프를 윤곽선으로 그린다(시스템 폰트에 기대지 않는다 — 서체 파일은 문서의 `theme.font`나 저장소 `assets/fonts/`).
+- **그리기 뒷단은 `Backend` 하나로 추상화**하고 첫 판은 CPU만 구현한다. GPU는 같은 장면 문서가 같은 결과를 내는지 프레임 비교로 확인한 뒤 켠다(카드 연결 뒤 논의 세션이 확인).
+
+## 5. 언어·라이브러리 — 시험 구현 뒤 확정
+
+| 후보 | 장점 | 단점 |
+|---|---|---|
+| **Rust** + `tiny-skia`(CPU 2D) + `ab_glyph`/`cosmic-text`(조판) + ffmpeg 파이프 | 단일 바이너리, 빠른 CPU 합성, GPU(wgpu) 뒷단 확장 쉬움. 논의 세션 추천 | 이 기계에 툴체인이 없다(§7) |
+| Node + `@napi-rs/canvas`(Skia) + ffmpeg 파이프 | autocastify와 같은 스택, 설치 쉬움 | 프레임당 JS 오버헤드, GPU 뒷단이 어렵다 |
+
+판정 기준(시험 구현에서 잰다): ① 한글 한 줄·두 줄 조판이 깨지지 않는다 ② 1080x1920 30fps 프레임 합성 속도(영상 길이 대비 렌더 시간) ③ 같은 입력의 프레임 해시가 재현된다. **확정 전에는 코드를 이 선택에 못 박지 않는다.**
+
+## 6. AI 제어 표면 (HTTP·CLI·MCP — autocastify `docs/design.md` 「AI 운영 가능 표면」과 같은 규약)
+
+| 동작 | CLI | HTTP | MCP 도구 |
+|---|---|---|---|
+| 문서 검증 | `video validate <doc>` | `POST /video/apis/validations` | `validate_doc` |
+| 프레임 PNG | `video frame <doc> --at <초> -o x.png` | `POST /video/apis/frames` | `render_frame` |
+| 렌더 제출 | `video render <doc> -o out.mp4` | `POST /video/apis/renders` | `submit_render` |
+| 상태·취소 | `video render status|cancel <id>` | `GET|DELETE /video/apis/renders/:id` | `render_status`·`cancel_render` |
+| 결과 검사 | `video inspect <mp4>` | `GET /video/apis/renders/:id/inspection` | `inspect_result` |
+
+- 결과 검사: 길이·해상도·fps·코덱·프레임 수 일치, 검은 프레임·정지 구간 탐지, 요청한 시각의 프레임 PNG.
+- 오류 응답은 공통 에러 페이로드를 따른다.
+- 삭제는 CLI·MCP에 노출하지 않는다(렌더 취소는 진행 중 작업만).
+- 로컬 포트: HTTP **3500**, MCP는 stdio 우선(HTTP 필요 시 **3510**). autocastify 표(33xx·34xx)와 겹치지 않는다.
+
+## 7. 개발 환경 현황 (2026-12-06 실측)
+
+| 항목 | 상태 |
+|---|---|
+| Rust 툴체인 | **없음** — rustup 설치가 자동 분류기에 막혀 사람 허락 대기 |
+| ffmpeg·ffprobe | **없음** — 정적 빌드 내려받기가 같은 이유로 막힘 |
+| Node 22 · pnpm | 있음 |
+| 한글 서체 | 시스템에 한글 전용 서체 없음(wqy-zenhei만) — OFL 서체(Pretendard 등)를 `assets/fonts/`에 넣는다 |
+| GPU | RTX 4080, WSL NVML 초기화 실패 — 미연결. 첫 판은 CPU로 완주 |
+
+## 8. autocastify 연동
+
+- autocastify 앱은 서로 HTTP로만 닿는다. 파이프라인 렌더 단계(`apps/autocast-pipeline-api/src/nodes/render.node.ts`, 지금은 autocast-remotion `POST /renders`)가 엔진을 고르고 새 엔진 `POST /video/apis/renders`를 부른다.
+- autocastify 저장소(`autocastify`)의 변경은 그 경로의 할일로 따로 낸다. 새 엔진의 렌더 API가 서야 연동 할일의 완료 기준을 잴 수 있다.
+- 운영 영상 템플릿 19개는 React 코드라 새 엔진에서 못 돈다. Remotion 제거는 새 엔진이 다 맡은 뒤의 끝 단계다(날짜를 박지 않는다).
+
+## 9. 비교 검증 (첫 판 중간 점검)
+
+같은 내용을 Remotion으로도 그려 같은 시점 프레임을 나란히 놓고 두 MP4를 사람에게 보인다. 시험 영상은 로컬 확인용이다 — 유튜브·사이트에 올리지 않는다(autocastify AGENTS.md 「쇼츠 중단」).
