@@ -380,7 +380,7 @@ fn mcp_tools_over_http() {
     assert!(init["result"]["instructions"].as_str().unwrap().contains("describe_schema"));
     let list = rpc(2, "tools/list", json!({}));
     let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    for n in ["describe_schema", "declarative_validate", "render_still", "render_submit", "render_status", "render_cancel", "inspect_result", "get_timeline", "get_settings",
+    for n in ["describe_schema", "authoring_guide", "declarative_validate", "render_still", "render_submit", "render_status", "render_cancel", "inspect_result", "get_timeline", "get_settings",
         "extract_beats", "find_trailer", "fetch_clip", "create_document", "add_version", "revert_version", "compare_frames"] {
         assert!(names.contains(&n), "도구 없음: {n}");
     }
@@ -392,7 +392,8 @@ fn mcp_tools_over_http() {
     let call = |id: u32, name: &str, args: Value| rpc(id, "tools/call", json!({"name": name, "arguments": args}))["result"].clone();
     let d = call(3, "describe_schema", json!({}));
     let desc: Value = serde_json::from_str(d["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(desc["vocabulary"]["elementKinds"], json!(["text"]));
+    assert_eq!(desc["vocabulary"]["elementKinds"], json!(["text", "shape", "image"]));
+    assert!(desc["vocabulary"]["transitions"].as_array().unwrap().contains(&json!("wipe")));
     assert!(desc["schema"]["properties"]["meta"].is_object());
     // 설명 예시 문서가 실제로 스키마의 키만 쓴다 — 서버가 받아들이는 최소 문서로 검증한다.
     let v = call(4, "declarative_validate", json!({"document": doc("MCP", 2.0)}));
@@ -483,4 +484,29 @@ fn inspection_reports_black_and_frozen_segments_and_tells_intent_apart() {
     assert_eq!(v["anomalies"]["black"], json!([]), "{v}");
     assert_eq!(v["anomalies"]["frozen"], json!([]), "{v}");
     assert_eq!(v["anomalies"]["suspicious"], json!(0), "{v}");
+}
+
+/// 작성 안내가 돌려준 본보기 문서는 값만 바꾸면 검증을 통과하고 그대로 렌더된다 — 안내와 엔진이 어긋나지 않게 한다.
+#[test]
+fn authoring_guide_example_validates_and_renders() {
+    let sv = start("guide", 1);
+    let (s, g) = api(&sv, "GET", "/authoring-guide", None);
+    assert_eq!(s, 200);
+    assert!(g["guide"].as_str().unwrap().contains("cover"));
+    let mut text = g["example"].to_string();
+    let fill = g["exampleFill"].as_str().unwrap();
+    assert!(["__GAME_NAME__", "__CLIP_URL__", "__BANNER_IMAGE_URL__"].iter().all(|k| fill.contains(k) && text.contains(k)));
+    let ok = Command::new("ffmpeg").args(["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=#3366ff:s=96x54,format=rgba", "-frames:v", "1"]).arg(sv.dir.join("banner.png")).status().unwrap();
+    assert!(ok.success());
+    text = text.replace("__GAME_NAME__", "시험 게임").replace("__CLIP_URL__", "clip.mp4").replace("__BANNER_IMAGE_URL__", "banner.png");
+    let mut doc: Value = serde_json::from_str(&text).unwrap();
+    // 시험 소재는 4초 사인파라 박자가 없다 — 박자 시각과 소리 길이만 소재에 맞춘다(안내가 일러 준 바꿀 값).
+    doc["theme"]["font"]["display"] = json!(font());
+    doc["audio"][0]["out"] = json!(4.0);
+    doc["beats"] = json!({"track": 0, "mode": "grid", "times": (1..=40).map(|i| i as f64 * 0.1).collect::<Vec<_>>()});
+    let (s, v) = api(&sv, "POST", "/validations", Some(&json!({"document": doc})));
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["ok"], json!(true), "{v}");
+    let (_, r) = api(&sv, "POST", "/renders", Some(&json!({"document": doc, "quality": "preview"})));
+    wait_done(&sv, r["id"].as_str().unwrap());
 }

@@ -107,6 +107,7 @@ flowchart LR
 | 결과 영상 | — | `GET /renders/:id/video`(Range 지원) | (`videoUrl`) |
 | 결과 검사 | `video inspect <mp4>` | `GET /renders/:id/inspection` | `inspect_result` |
 | 스키마·어휘·예시 | — | `GET /describe` | `describe_schema` |
+| 작성 안내·본보기 문서 | — | `GET /authoring-guide` | `authoring_guide` |
 | 타임라인 요약 | `video timeline <doc>` | `POST /timelines`·`GET /documents/:id/timeline` | `get_timeline` |
 | 설정 전부 | `video settings <doc>`·`video formats` | `POST /settings`·`GET /documents/:id/settings`·`GET /formats` | `get_settings` |
 | 박자 뽑기 | `video beats <소재>` | `POST /beats` | `extract_beats` |
@@ -227,3 +228,12 @@ flowchart LR
 
 테스트(`engine/tests/cli.rs`): 새 전환 7종·flash 색·세기, 도형(사각·둥근 사각·그라데이션·선)·이미지(반투명 PNG·cover)·flash 효과·가림막 글자를 **같은 프레임 두 번이 바이트로 같은지**(해시 재현)와 **정해진 픽셀 색**으로 확인한다. 거절 문서·onBeat 지연도 확인한다. 한계: 가림판 가장자리는 부드럽지 않은 직선이고(wipe·wipe-in), 도형에는 그림자가 없다.
 
+
+## 13. 작성 안내·본보기 문서, 게임 이름만으로 예고편 찾기 (2026-12-06)
+
+실측 동기(콘솔 편집기 e2e): 채팅 AI가 만든 1판이 가로 예고편을 세로 화면 가운데에 작게 얹고(`fit: contain`) 3판의 전환·도형·이미지·가림막 글자를 하나도 쓰지 않았다. 원인 하나는 `describe_schema`의 어휘가 **낡았던 것**이다 — `elementKinds`가 `["text"]`, `transitions`가 `cut·fade·flash`뿐이라 "v1 엔진은 text만 그린다"고 AI에게 말하고 있었다. 어휘를 실제(`validate.rs`)에 맞췄다.
+
+- **작성 안내는 새 도구 한 개로 낸다**: `authoring_guide`(HTTP `GET /authoring-guide`). `describe_schema`는 "무엇이 있나"(어휘·스키마), 안내는 "어떻게 쓰나"로 갈라 같은 글이 두 군데 생기지 않게 했다. 정본은 `engine/guide/authoring-guide.md`(세로 화면 cover·초점, 장면 수·길이·박자, 전환·도형·이미지·가림막 글자, 글자 크기·안전 영역)와 본보기 `engine/guide/game-intro.example.json`(`trial/intro-engine.json`에서 값만 `__GAME_NAME__`·`__CLIP_URL__`·`__BANNER_IMAGE_URL__`로 뺀 것) 둘이고 콘솔·연동 앱에 복사하지 않는다.
+- 서버 `instructions`·`describe_schema`·`create_document` 도구 설명에 "먼저 authoring_guide를 읽는다"를 넣었다. `describe_schema` 응답 `vocabulary.authoring`도 같은 말을 한다.
+- **find_trailer**: 연동 API의 기본 조회(`makerNames`·`channelIds` 없음)는 넷플릭스 코리아 채널 한정 규칙이라 게임 제목은 NOT_FOUND다(실측). 연동 API는 건드리지 않고, 엔진이 `makerNames`를 채운다 — 호출이 주면 그것, 없으면 주요 제작·유통사 기본 목록(`DEFAULT_MAKERS`, 10개). 호출이 `channelIds`를 줄 수도 있다. 연동 API는 같은 키의 NOT_FOUND를 7일 캐시하므로 키 해시에 `makerNames`·`channelIds`를 넣어, 찾는 범위를 바꾸면 다시 찾는다. 한계: 기본 목록에 없는 제작사 게임(인디 등)은 `makerNames`를 줘야 한다(실측: Supergiant Games 지정 없이는 Hades를 못 찾음, Team Cherry 지정 시 Hollow Knight 찾음).
+- 시험: `engine/tests/http.rs::authoring_guide_example_validates_and_renders` — 안내가 돌려준 본보기를 값만 바꿔 validate 통과·렌더 완료까지 본다.

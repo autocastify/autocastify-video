@@ -188,6 +188,7 @@ fn route(ctx: &Ctx, req: &Req) -> ApiResult<Resp> {
     match (m, parts.as_slice()) {
         ("GET", ["health"]) => Ok(Resp::Json(200, json!({"ok": true, "service": "autocastify-video", "version": env!("CARGO_PKG_VERSION"), "time": crate::util::now_iso()}))),
         ("GET", ["describe"]) => Ok(Resp::Json(200, ops::describe())),
+        ("GET", ["authoring-guide"]) => Ok(Resp::Json(200, ops::authoring_guide())),
         ("GET", ["formats"]) | ("GET", ["settings", "catalog"]) => Ok(Resp::Json(200, crate::settings::catalog())),
         ("POST", ["validations"]) => ok(ops::validate(ctx, &req.json()?)),
         ("POST", ["frames"]) => ops::frame(ctx, &req.json()?).map(|(v, _)| Resp::Json(200, v)),
@@ -237,7 +238,7 @@ fn route(ctx: &Ctx, req: &Req) -> ApiResult<Resp> {
             b["documentId"] = json!(id);
             ops::compare(ctx, &b).map(|(v, _)| Resp::Json(200, v))
         }
-        (_, ["health"] | ["describe"] | ["formats"] | ["renders"] | ["renders", _] | ["documents"] | ["documents", _]) => Err(ApiError::new(405, "METHOD_NOT_ALLOWED", format!("{m}는 이 경로에서 쓸 수 없다"))),
+        (_, ["health"] | ["describe"] | ["authoring-guide"] | ["formats"] | ["renders"] | ["renders", _] | ["documents"] | ["documents", _]) => Err(ApiError::new(405, "METHOD_NOT_ALLOWED", format!("{m}는 이 경로에서 쓸 수 없다"))),
         _ => Err(ApiError::not_found("NOT_FOUND", format!("없는 경로: {m} {}", req.path))),
     }
 }

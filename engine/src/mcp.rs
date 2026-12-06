@@ -8,7 +8,7 @@ const PROTOCOL: &str = "2025-03-26";
 
 /// 서버가 처음에 AI에게 건네는 안내 — 빈 상태에서 영상을 만드는 순서.
 const INSTRUCTIONS: &str = "JSON 장면 문서(VideoDoc v1)를 MP4로 그리는 영상 엔진이다. 엔진이 그릴 수 있는 것이 곧 스키마라 문서에 코드·식을 넣지 않는다.\n\
-순서: ① describe_schema로 스키마·어휘·예시를 읽는다 ② (게임 소개 영상이면) find_trailer → fetch_clip으로 소재 주소를 얻고 extract_beats로 박자를 본다 ③ 문서를 쓰고 declarative_validate로 거른다 \
+순서: ① authoring_guide(쓰는 법·본보기 문서)와 describe_schema(스키마·어휘)를 먼저 읽는다 ② (게임 소개 영상이면) find_trailer → fetch_clip으로 소재 주소를 얻고 extract_beats로 박자를 본다 ③ 문서를 쓰고 declarative_validate로 거른다 \
 ④ create_document로 1판을 등록하고 고칠 때마다 add_version으로 판을 쌓는다(revert_version으로 되돌린다) ⑤ render_still·compare_frames로 눈으로 확인한다 ⑥ render_submit → render_status를 부르다 COMPLETED면 videoUrl을 받는다. \
 화질·규격·제목은 get_settings가 한 번에 보여 주고, 규격은 create_document의 format, 화질은 render_submit의 quality, 제목·설명·태그는 문서의 meta로 정한다.";
 
@@ -26,7 +26,7 @@ fn tools() -> Value {
         json!({"type": "object", "properties": p, "required": required})
     };
     json!([
-        {"name": "describe_schema", "description": "영상 문서를 쓰기 전에 먼저 읽는다 — JSON 스키마 전문(schema/videodoc.v1.schema.json)·그릴 수 있는 요소·효과·전환·모션 이름 목록·서체 경로·박자 참조 규칙·최소 예시·화질 단계와 규격 묶음. 엔진이 그릴 수 있는 것이 곧 스키마다.",
+        {"name": "describe_schema", "description": "영상 문서를 쓰기 전에 먼저 읽는다(쓰는 법은 authoring_guide도 먼저 읽는다) — JSON 스키마 전문(schema/videodoc.v1.schema.json)·그릴 수 있는 요소·효과·전환·모션 이름 목록·서체 경로·박자 참조 규칙·최소 예시·화질 단계와 규격 묶음. 엔진이 그릴 수 있는 것이 곧 스키마다.",
          "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": true}},
         {"name": "declarative_validate", "description": "영상 문서를 렌더 전에 검증한다(렌더 없음). 구조·소재 존재와 길이·서체 글리프(한글)·박스가 화면 안인지·박자 참조·id 중복을 모아 {ok, problems:[{path,message}]}로 돌려준다. ok면 frames·seconds·beats(박자 시각, 컷별 오차)·settings. 소재가 http 주소면 처음 한 번 내려받는다. document 또는 documentId.",
          "inputSchema": with(json!({"format": {"type": "string", "description": "document에 width·height·fps가 없을 때 채울 규격 이름: shorts-vertical|landscape|square"}}), json!([])), "annotations": {"readOnlyHint": true}},
@@ -51,11 +51,13 @@ fn tools() -> Value {
          "inputSchema": with(json!({}), json!([])), "annotations": {"readOnlyHint": true}},
         {"name": "extract_beats", "description": "소재(파일 경로나 http 주소)의 소리에서 박자 시각(초, 소재 start 기준 상대)을 뽑는다. mode: auto(기본: 일정한 박자면 격자, 아니면 강한 타격점)|grid|onset. 못 뽑으면 beats가 null이다 — 문서의 beats.times에 시각을 직접 적는다. 컷·글자를 박자에 맞추려면 문서에서 untilBeat·onBeat 등으로 참조한다.",
          "inputSchema": {"type": "object", "properties": {"source": {"type": "string"}, "start": {"type": "number"}, "duration": {"type": "number"}, "mode": {"type": "string", "enum": ["auto", "grid", "onset"]}, "minConfidence": {"type": "number"}}, "required": ["source"]}, "annotations": {"readOnlyHint": true}},
-        {"name": "find_trailer", "description": "작품 제목으로 공식 YouTube 예고편(videoId)을 찾는다(autocastify 연동 API). 결과의 videoId를 fetch_clip에 준다.",
-         "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "season": {"type": "string"}, "key": {"type": "string", "description": "캐시 키 `<출처>:<작품 키>`(생략하면 제목으로 만든다)"}}, "required": ["title"]}, "annotations": {"readOnlyHint": true}},
+        {"name": "authoring_guide", "description": "영상 문서를 쓰기 전에 먼저 읽는다 — 게임 소개 영상을 잘 쓰는 법(세로 화면 채우기 cover·초점, 장면 수·길이·박자 맞춤, 전환·도형·이미지·가림막 글자의 쓰임, 글자 크기·안전 영역)과 값만 바꿔 쓰는 본보기 문서(example). 정본은 이 도구 하나다.",
+         "inputSchema": with(json!({}), json!([])), "annotations": {"readOnlyHint": true}},
+        {"name": "find_trailer", "description": "작품 제목으로 공식 YouTube 예고편(videoId)을 찾는다(autocastify 연동 API). 제목만 줘도 주요 제작·유통사 채널에서 찾는다 — NOT_FOUND면 makerNames(제작·유통사 영문 이름)나 channelIds를 준다. 결과의 videoId를 fetch_clip에 준다.",
+         "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "season": {"type": "string"}, "makerNames": {"type": "array", "items": {"type": "string"}, "description": "제작·유통사 이름들(영상 채널 이름과 정규화해 일치, 최대 10)"}, "channelIds": {"type": "array", "items": {"type": "string"}, "description": "공식 YouTube 채널 id(UC…) 목록 — 주면 makerNames보다 우선"}, "key": {"type": "string", "description": "캐시 키 `<출처>:<작품 키>`(생략하면 제목으로 만든다)"}}, "required": ["title"]}, "annotations": {"readOnlyHint": true}},
         {"name": "fetch_clip", "description": "YouTube 영상의 한 구간(start초부터 duration초)을 받아 파일 저장소 버킷(기본 switch-game-video)에 올리고 소재 주소(videoUrl)를 돌려준다. 그 주소를 문서의 sources.<이름>.path에 그대로 쓴다. 같은 objectKey가 있으면 다시 받지 않는다. 시험 영상은 로컬 확인용이다 — 유튜브·사이트에 올리지 않는다.",
          "inputSchema": {"type": "object", "properties": {"videoId": {"type": "string"}, "start": {"type": "number"}, "duration": {"type": "number"}, "bucket": {"type": "string"}, "objectKey": {"type": "string"}, "maxHeight": {"type": "integer"}}, "required": ["videoId", "duration"]}},
-        {"name": "create_document", "description": "새 영상 문서를 등록한다(1판). 검증을 통과해야 한다. format(shorts-vertical|landscape|square)을 주면 문서에 없는 width·height·fps를 그 규격으로 채운다. 응답의 id(documentId)로 판을 쌓는다.",
+        {"name": "create_document", "description": "새 영상 문서를 등록한다(1판). 쓰기 전에 authoring_guide를 먼저 읽는다. 검증을 통과해야 한다. format(shorts-vertical|landscape|square)을 주면 문서에 없는 width·height·fps를 그 규격으로 채운다. 응답의 id(documentId)로 판을 쌓는다.",
          "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "document": {"type": "object"}, "format": {"type": "string"}, "note": {"type": "string"}}, "required": ["name", "document"]}},
         {"name": "add_version", "description": "등록한 문서에 새 판(2판·3판…)을 쌓는다. document는 문서 전체다(바뀐 부분만이 아니다). 검증을 통과해야 한다. 앞 판은 그대로 남는다.",
          "inputSchema": {"type": "object", "properties": {"documentId": {"type": "string"}, "document": {"type": "object"}, "format": {"type": "string"}, "note": {"type": "string"}}, "required": ["documentId", "document"]}},
@@ -97,6 +99,7 @@ fn call(ctx: &Ctx, name: &str, a: &Value) -> ApiResult<Vec<Value>> {
     let id = |a: &Value| a.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
     Ok(match name {
         "describe_schema" => vec![text(&ops::describe())],
+        "authoring_guide" => vec![text(&ops::authoring_guide())],
         "declarative_validate" => vec![text(&ops::validate(ctx, a)?)],
         "render_still" => {
             let (v, path) = ops::frame(ctx, a)?;

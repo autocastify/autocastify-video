@@ -355,15 +355,29 @@ pub fn document_list(ctx: &Ctx) -> ApiResult<Value> {
 
 // ---- autocastify 연동: 소재 찾기·받기 ----
 
+/// `makerNames`를 주지 않을 때 쓰는 기본 제작·유통사 이름(연동 API가 영상 채널 이름과 정규화해 완전 일치로 비교한다 — 최대 10개).
+/// 연동 API의 기본 규칙은 넷플릭스 코리아 채널 한정이라 게임 이름만으로는 NOT_FOUND가 된다. 빠진 회사는 호출이 `makerNames`로 직접 준다.
+const DEFAULT_MAKERS: [&str; 10] = [
+    "Nintendo", "Nintendo of America", "PlayStation", "Xbox", "Steam", "Bandai Namco Entertainment", "Square Enix", "Capcom", "SEGA", "Devolver Digital",
+];
+
 /// 작품 제목으로 공식 예고편(YouTube 영상 id)을 찾는다 — 연동 API `POST /integration/apis/trailers/lookup`.
+/// 제목만 줘도 `DEFAULT_MAKERS`로 찾고, 못 찾으면 `makerNames`(제작·유통사 이름들)나 `channelIds`(공식 채널 UC…)를 준다.
 pub fn find_trailer(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
     let title = need(a, "title")?;
+    let strs = |k: &str| -> Option<Vec<String>> {
+        let v: Vec<String> = a.get(k)?.as_array()?.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+        (!v.is_empty()).then_some(v)
+    };
+    let makers = strs("makerNames");
+    let channels = strs("channelIds");
     let key = match s_arg(a, "key") {
         Some(k) => k.to_string(),
         None => {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            title.hash(&mut h);
+            // 연동 API는 같은 키의 못 찾음을 7일 캐시한다 — 찾는 범위가 다르면 키도 달라야 다시 찾는다.
+            (title, &makers, &channels).hash(&mut h);
             format!("video-engine:{:016x}", h.finish())
         }
     };
@@ -371,8 +385,14 @@ pub fn find_trailer(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
     if let Some(s) = s_arg(a, "season") {
         item["season"] = json!(s);
     }
+    let mut body = json!({"items": [item], "searchLimit": 5});
+    if let Some(c) = channels {
+        body["channelIds"] = json!(c);
+    } else {
+        body["makerNames"] = json!(makers.unwrap_or_else(|| DEFAULT_MAKERS.iter().map(|m| m.to_string()).collect()));
+    }
     let url = format!("{}/integration/apis/trailers/lookup", ctx.integration);
-    relay(httpc::post_json(&url, &json!({"items": [item], "searchLimit": 5}), 60), "연동 API(예고편 찾기)")
+    relay(httpc::post_json(&url, &body, 60), "연동 API(예고편 찾기)")
 }
 
 /// YouTube 영상의 한 구간을 받아 파일 저장소에 올리고 소재 주소(`videoUrl`)를 돌려준다 — `POST /integration/apis/youtube/clips`.
@@ -398,17 +418,28 @@ fn relay(r: anyhow::Result<httpc::Response>, what: &str) -> ApiResult<Value> {
 
 // ---- AI가 문서를 쓰는 데 필요한 것 ----
 
+/// 작성 안내와 본보기 문서 — 어휘(`describe`)가 "무엇이 있나"라면 이것은 "어떻게 쓰나"다. 정본은 여기 한 곳.
+pub fn authoring_guide() -> Value {
+    json!({
+        "guide": include_str!("../guide/authoring-guide.md"),
+        "exampleName": "gameIntro",
+        "example": serde_json::from_str::<Value>(include_str!("../guide/game-intro.example.json")).unwrap_or(Value::Null),
+        "exampleFill": "__GAME_NAME__(게임 이름)·__CLIP_URL__(fetch_clip의 videoUrl)·__BANNER_IMAGE_URL__(배너·헤더 이미지 주소, 없으면 banner 소재와 image 요소 둘을 지운다)를 바꾼다. audio.out은 소재 길이 이하로, untilBeat·onBeat·fromBeat·atBeat 번호는 extract_beats 결과 박자 수에 맞춰 바꾼다. 글은 게임에 맞게 고친다.",
+    })
+}
+
 /// 스키마 위치와 어휘 — 엔진이 그릴 수 있는 것이 곧 스키마다.
 pub fn describe() -> Value {
     json!({
         "schemaPath": "schema/videodoc.v1.schema.json",
         "schema": serde_json::from_str::<Value>(include_str!("../../schema/videodoc.v1.schema.json")).unwrap_or(Value::Null),
         "vocabulary": {
-            "elementKinds": ["text"],
-            "elementKindsNote": "스키마에는 shape·image도 있지만 v1 엔진은 text만 그린다 — 다른 종류는 검증이 거절한다",
+            "elementKinds": ["text", "shape", "image"],
+            "elementKindsNote": "shape(rect·rrect·line, 단색·그라데이션)와 image(sources의 image 소재)도 그린다 — 글자 뒤 가림막·배너·강조 띠에 쓴다",
             "effects": ["shake", "flash"],
-            "transitions": ["cut", "fade", "flash"],
-            "motionPresets": ["fade-up", "scale-in", "slide-left", "slide-right", "fade"],
+            "transitions": ["cut", "fade", "flash", "dip", "wipe", "slide", "zoom"],
+            "motionPresets": ["fade-up", "scale-in", "slide-left", "slide-right", "fade", "wipe-in"],
+            "authoring": "문서를 쓰기 전에 authoring_guide(GET /authoring-guide)를 읽는다 — 쓰는 법과 값만 바꿔 쓰는 본보기 문서",
             "clipFit": ["cover", "contain"],
             "textAlign": ["left", "center", "right"],
             "sourceKinds": ["video", "audio"],
