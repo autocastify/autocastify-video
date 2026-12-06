@@ -29,6 +29,10 @@ fn split(url: &str) -> Result<(String, String)> {
 /// 요청 하나를 보내고 응답을 모두 읽는다. `timeout_secs`는 읽기·쓰기 각각의 대기 한도.
 pub fn request(method: &str, url: &str, headers: &[(&str, String)], body: &[u8], timeout_secs: u64) -> Result<Response> {
     let (host, path) = split(url)?;
+    let bad = |t: &str| t.contains(['\r', '\n']);
+    if bad(method) || bad(&host) || bad(&path) || path.contains(' ') || method.contains(' ') || headers.iter().any(|(k, v)| bad(k) || bad(v)) {
+        bail!("요청에 줄바꿈·공백이 들어 있다(헤더 주입 거부)");
+    }
     use std::net::ToSocketAddrs;
     let addr = host.to_socket_addrs().with_context(|| format!("주소를 풀지 못했다: {host}"))?.next().ok_or_else(|| anyhow!("주소가 없다: {host}"))?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).with_context(|| format!("연결하지 못했다: {host}"))?;
@@ -95,6 +99,10 @@ pub fn post_json(url: &str, body: &serde_json::Value, timeout_secs: u64) -> Resu
 pub fn post_multipart(url: &str, fields: &[(&str, &str)], file_name: &str, file_type: &str, file: &[u8], timeout_secs: u64) -> Result<Response> {
     let boundary = format!("----video-engine-{:016x}", crate::util::random_u64());
     let mut body: Vec<u8> = Vec::new();
+    let bad = |t: &str| t.contains(['\r', '\n', '"']);
+    if fields.iter().any(|(k, _)| bad(k)) || bad(file_name) || bad(file_type) || fields.iter().any(|(_, v)| v.contains(&boundary)) {
+        bail!("multipart 필드·파일명에 따옴표·줄바꿈을 쓸 수 없다");
+    }
     for (k, v) in fields {
         body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes());
     }

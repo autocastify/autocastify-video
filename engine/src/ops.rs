@@ -219,6 +219,7 @@ pub fn submit_render(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
         Some(u) => {
             let bucket = need(u, "bucket")?.to_string();
             let object_key = need(u, "objectKey")?.to_string();
+            check_names(&bucket, &object_key)?;
             check_bucket(&ctx.storage, &bucket)?;
             Some(Upload { bucket, object_key })
         }
@@ -236,6 +237,16 @@ pub fn submit_render(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
 }
 
 /// 저장소에 버킷이 있는지 — 없으면 저장소가 준 오류를 그대로 돌려준다(엔진은 버킷을 만들지 않는다).
+/// 버킷·objectKey를 URL·multipart에 넣기 전에 허용 글자만 남긴다(경로 조작·헤더 주입 방지).
+fn check_names(bucket: &str, object_key: &str) -> ApiResult<()> {
+    let ok_bucket = (2..=63).contains(&bucket.len()) && bucket.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit()) && bucket.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    let ok_key = !object_key.is_empty() && object_key.chars().all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c)) && !object_key.split('/').any(|p| p == "..");
+    if !ok_bucket || !ok_key {
+        return Err(ApiError::bad("INVALID_UPLOAD_TARGET", "bucket은 소문자·숫자·-(2~63자), objectKey는 영문·숫자·._/-만 쓸 수 있고 ..은 안 된다"));
+    }
+    Ok(())
+}
+
 fn check_bucket(storage: &str, bucket: &str) -> ApiResult<()> {
     let url = format!("{storage}/file-storage/apis/buckets/{bucket}");
     let r = httpc::get_json(&url, 10).map_err(|e| ApiError::new(502, "STORAGE_UNREACHABLE", format!("파일 저장소에 닿지 못했다: {e:#}")))?;

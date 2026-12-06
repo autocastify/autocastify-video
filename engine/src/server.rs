@@ -102,6 +102,22 @@ fn read_req(r: &mut BufReader<TcpStream>) -> Result<Option<Req>, ApiError> {
     Ok(Some(Req { method, path: pct_decode(path), query, headers, body }))
 }
 
+/// DNS 리바인딩·CSRF 방어: Host는 루프백 이름만, Origin은 없어야 하며, 본문이 있는 요청은 application/json이어야 한다(브라우저 폼·단순 요청 차단).
+fn guard(req: &Req) -> Result<(), ApiError> {
+    let host = req.header("host").unwrap_or("");
+    let name = if let Some(rest) = host.strip_prefix('[') { rest.split(']').next().unwrap_or("") } else { host.split(':').next().unwrap_or("") };
+    if !matches!(name, "127.0.0.1" | "localhost" | "::1") {
+        return Err(ApiError::new(403, "FORBIDDEN_HOST", "Host가 루프백 주소가 아니다"));
+    }
+    if req.header("origin").is_some() {
+        return Err(ApiError::new(403, "FORBIDDEN_ORIGIN", "브라우저 출처(Origin) 요청은 받지 않는다"));
+    }
+    if !req.body.is_empty() && !req.header("content-type").unwrap_or("").to_ascii_lowercase().starts_with("application/json") {
+        return Err(ApiError::new(415, "UNSUPPORTED_MEDIA_TYPE", "본문은 Content-Type: application/json이어야 한다"));
+    }
+    Ok(())
+}
+
 fn status_text(s: u16) -> &'static str {
     match s {
         200 => "OK",
@@ -113,7 +129,9 @@ fn status_text(s: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
+        403 => "Forbidden",
         413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
         416 => "Range Not Satisfiable",
         502 => "Bad Gateway",
         _ => "Internal Server Error",
@@ -239,6 +257,10 @@ fn handle_rest(ctx: &Ctx, stream: TcpStream) {
             return;
         }
     };
+    if let Err(e) = guard(&req) {
+        let _ = write_json(&mut w, e.status, &e.body());
+        return;
+    }
     let _ = match route(ctx, &req) {
         Ok(Resp::Json(s, v)) => write_json(&mut w, s, &v),
         Ok(Resp::File { path, content_type, inline_name }) => write_file(&mut w, &req, &path, content_type, &inline_name),
@@ -261,6 +283,10 @@ fn handle_mcp(ctx: &Ctx, stream: TcpStream) {
             return;
         }
     };
+    if let Err(e) = guard(&req) {
+        let _ = write_json(&mut w, e.status, &e.body());
+        return;
+    }
     if req.path != "/mcp" {
         let _ = write_json(&mut w, 404, &ApiError::not_found("NOT_FOUND", "MCP 경로는 /mcp").body());
         return;

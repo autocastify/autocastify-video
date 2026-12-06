@@ -118,7 +118,7 @@ fn http(port: u16, method: &str, path: &str, body: Option<&Value>, extra: &[(&st
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     let b = body.map(|b| b.to_string()).unwrap_or_default();
-    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n", b.len());
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n", b.len());
     for (k, v) in extra {
         head += &format!("{k}: {v}\r\n");
     }
@@ -169,6 +169,19 @@ fn wait_done(sv: &Server, id: &str) -> Value {
 fn validate_rejects_and_accepts() {
     let sv = start("validate", 1);
     assert_eq!(api(&sv, "GET", "/health", None).1["ok"], json!(true));
+    // 브라우저 출처·낯선 Host·JSON 아닌 본문은 거절한다(CSRF·DNS 리바인딩).
+    let p = "/video/apis/health";
+    assert_eq!(http(sv.rest, "GET", p, None, &[("Origin", "http://evil.example")]).0, 403);
+    let mut raw = TcpStream::connect(("127.0.0.1", sv.rest)).unwrap();
+    raw.write_all(format!("GET {p} HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+    let mut out = String::new();
+    raw.read_to_string(&mut out).unwrap();
+    assert!(out.starts_with("HTTP/1.1 403"), "{out}");
+    let mut raw = TcpStream::connect(("127.0.0.1", sv.rest)).unwrap();
+    raw.write_all(b"POST /video/apis/validations HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+    let mut out = String::new();
+    raw.read_to_string(&mut out).unwrap();
+    assert!(out.starts_with("HTTP/1.1 415"), "{out}");
     let (s, v) = api(&sv, "POST", "/validations", Some(&json!({"document": doc("안녕", 3.0)})));
     assert_eq!((s, &v["ok"]), (200, &json!(true)), "{v}");
     assert_eq!(v["frames"], json!(90));
