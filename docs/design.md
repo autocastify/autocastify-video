@@ -280,3 +280,24 @@ flowchart LR
 **본보기 문서·작성 안내 개선**(3판 영상 판정, `engine/guide/game-intro.example.json`·`authoring-guide.md`·`trial/intro.template.json`): ① 로고 자리에 네모 배너를 붙이던 것을 **배경 없는 로고**로 바꾸고(없을 때만 배너, 가장자리를 녹임) ② 「죽음을 넘어서」 판을 글자에 맞췄다(높이 400→240, 글자 88→130) ③ 번쩍임은 효과 3프레임·세기 0.5, 전환 0.2초·세기 0.6으로 줄이고 칩은 그림이 보이는 장면으로 옮겼다 ④ 글자를 110~150으로 키우고 글자 꼴을 둘(흰+검정 테두리, 강조색)로 통일 ⑤ `dip` 0.3→0.2초. ⑥ 소리는 손대지 않았다(측정상 조정 불필요, 장면 전환과 소리의 맞음은 사람 귀 판정이 남는다). 새 장면: hook에 로고 등장, `shots` 장면에 스크린샷 두 장 넘기기(액자·그림자·이름 칩), outro에 로고. `pace` 장면은 `shots`로 바뀌고 느린 재생은 `action`으로 옮겼다. 빠뜨림 하나: 3.5~3.8초의 검은 화면 0.3초는 `dip`이 아니라 **소재 예고편 자체가 검게 넘어가는 구간**이다(결과 검사 `blackdetect`가 dip 구간 밖에서 잡음) — 소재를 바꾸거나 `clip.in` 위치를 옮겨야 한다.
 
 시험 영상: `AUTOCAST_INTEGRATION_URL=… scripts/intro-test.sh U8lJRcUeEMs 4 19 1145350 "Hades II" … intro-engine5` → `trial/out/intro-engine5.mp4`(18.9초 1080x1920, 소리 포함), 접촉 시트 `trial/out/intro-engine5.sheet.png`(0.67초 간격 28장), 찾은 소재 `trial/out/intro-engine5.assets.json`. 테스트(`engine/tests/http.rs`): 가짜 연동 앱으로 MCP `find_game_assets` → 요청 본문이 계약대로 가는지 → 돌아온 주소(로고·스크린샷)로 본보기 문서를 채워 validate·렌더 완료, NOT_FOUND 전달, 연동 앱이 닫혔을 때 `INTEGRATION_UNREACHABLE`, 인자 없음 거절. 한계: 스팀 소재만 된다(콘솔 전용 게임·인디 중 스팀에 없는 것은 NOT_FOUND). 본보기의 `speeds`는 장면이 1초 이상이라는 가정이다(`from`이 장면 길이를 넘으면 검증이 거절한다) — 박자가 촘촘하면 `from`을 줄인다.
+
+## 15. 예고편 구간 고르기 `scout_trailer` (2026-12-06)
+
+**문제** — 모델이 예고편 내용을 못 보고 `fetch_clip in:0`으로 받으면 제작사 로고·검은 도입만 담긴다(콘솔 편집기 실측: 엘든 링 소개 12초가 전부 반다이남코·프롬소프트웨어 로고와 검은 화면). 그래서 `fetch_clip` 앞에 "영상을 훑어 쓸 곳과 건너뛸 곳을 잰 값으로 알려 주는" 단계를 둔다.
+
+**표면** — MCP `scout_trailer {videoId | source, length?=5, max?=5, maxHeight?=360, scanSeconds?=300, sheet?}` · HTTP `POST /video/apis/trailers/scout` · CLI `video scout <소재> [--length] [--max] [--sheet out.png]`. 구현은 `engine/src/scout.rs`(분석·시트)와 `ops::scout_trailer`(받기·응답).
+
+**받기** — `videoId`면 연동 앱 `youtube/clips`로 **360p 사본 한 편**만 받는다(objectKey `video-engine-scout/<id>-360p.mp4` 고정 → 같은 영상은 다시 받지 않는다, 연동 앱 한도·캐시를 그대로 따른다). 엔진은 그 주소를 ffmpeg로 직접 읽고 고화질은 받지 않는다. 소재를 직접 줄 때(`source`)는 연동 앱이 필요 없다.
+
+**재는 법** — 4fps 96×54 회색 프레임 + 8kHz 소리. 표본마다 밝기(mean)·평탄도(중앙 밝기 ±10 안 픽셀 비율)·움직임(앞 표본과의 평균 절대 차)·소리 세기(RMS).
+- 표본 종류: **검정**(밝기<14·평탄>0.95) · **카드**(평탄≥0.75·움직임<12 — 한 색 배경 위 로고·글자, 나타나고 사라지는 중 포함) · **어둠**(밝기<30·움직임<2.5) · **정지**(움직임<4·평탄≥0.6, 연속 1초 이상일 때만 카드) · 그 밖은 장면.
+- 건너뛸 구간: 비(非)장면 표본을 이어 붙인다(사이 0.5초 이하 장면은 무시). 도입·끝이 아닌 1초 미만은 컷 사이 숨이라 뺀다. `kind`는 card·black·dark, `reason`에 위치·길이·까닭.
+- 후보: 길이 `length` 창을 0.5초씩 밀며 장면 표본 ≥90%·움직임 평균 ≥8인 창만 점수화 — 0.4×움직임 + 0.2×컷 밀도(움직임>22 표본/초, 1.5/초에서 포화) + 0.2×소리(상위 5% 대비) + 0.2×밝기(110 근처가 최고). 겹치지 않게 상위 `max`개.
+- 응답: `skip[]`, `candidates[]{rank,start,duration,score,measures{brightness,motion,cutsPerSecond,loudness},reason}`, `contactSheet{url,png,rows}`, `fetched`. MCP는 시트 PNG를 이미지 콘텐츠로도 싣는다(콘솔 편집기 AI가 보는 쪽).
+- **접촉 시트** — 후보마다 한 줄(구간을 4등분한 지점 프레임 240×135, 왼쪽 위 흰 네모 개수 = 순위), 마지막 줄은 건너뛸 구간 대표 프레임(빨간 테두리).
+
+**검증(실측, 360p 사본)** — 엘든 링 예고편 155초: 도입 0~23.3초(검은 도입·반다이남코·프롬소프트웨어 로고·안개 속 도입)를 건너뛸 구간으로, 후보 1~5위는 전부 게임 장면(`docs/tasks/assets/scout-elden-ring.png`). 발라더스 게이트 3 105초: 도입 0~7.3초(라리안 로고·검은 화면)·끝 카드·끝 검정을 건너뛰고 후보는 게임 장면(`docs/tasks/assets/scout-baldurs-gate3.png`). 테스트: `cargo test --release scout`(분류·구간 묶기 단위, 합성 영상 MCP 통합).
+
+**한계** — 휴리스틱이다: 어두운 게임 장면이 길게 정지하면 카드로 잘못 건너뛸 수 있고(앞 시트 건너뛸 줄의 네 번째 칸), 움직임이 적은 끝 카드(불꽃이 이는 로고 등)는 일부만 잡힌다. 후보가 건너뛸 구간에 걸치지 않는 것을 보장하는 도구이지 "좋은 장면"을 판정하지는 않는다 — 시트를 보고 고른다. 박자·컷 맞춤은 `extract_beats`가 이어 맡는다.
+
+**안내 반영** — `authoring_guide`(순서에 scout_trailer 추가, in:0 금지), `find_trailer`·`fetch_clip` 도구 설명, 본보기 문서(`game`·`game2`·`game3` 세 구간을 장면마다 나눠 깐다. 소리·박자는 `game`).

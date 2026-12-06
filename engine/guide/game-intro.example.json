@@ -26,6 +26,14 @@
    "kind": "video",
    "path": "__CLIP_URL__"
   },
+  "game2": {
+   "kind": "video",
+   "path": "__CLIP2_URL__"
+  },
+  "game3": {
+   "kind": "video",
+   "path": "__CLIP3_URL__"
+  },
   "logo": {
    "kind": "image",
    "path": "__LOGO_URL__"
@@ -184,9 +192,9 @@
    },
    "background": {
     "clip": {
-     "source": "game",
+     "source": "game2",
      "in": 0,
-     "sync": true,
+     "sync": false,
      "fit": "cover",
      "zoom": {
       "from": 1.1,
@@ -289,9 +297,9 @@
    },
    "background": {
     "clip": {
-     "source": "game",
+     "source": "game3",
      "in": 0,
-     "sync": true,
+     "sync": false,
      "fit": "cover",
      "zoom": {
       "from": 1.0,
@@ -590,9 +598,9 @@
    },
    "background": {
     "clip": {
-     "source": "game",
+     "source": "game2",
      "in": 0,
-     "sync": true,
+     "sync": false,
      "fit": "cover",
      "zoom": {
       "from": 1.0,
@@ -678,9 +686,9 @@
    },
    "background": {
     "clip": {
-     "source": "game",
+     "source": "game3",
      "in": 0,
-     "sync": true,
+     "sync": false,
      "fit": "cover",
      "zoom": {
       "from": 1.0,

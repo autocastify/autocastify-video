@@ -525,10 +525,10 @@ fn authoring_guide_example_validates_and_renders() {
     assert!(g["guide"].as_str().unwrap().contains("cover"));
     let mut text = g["example"].to_string();
     let fill = g["exampleFill"].as_str().unwrap();
-    assert!(["__GAME_NAME__", "__CLIP_URL__", "__LOGO_URL__", "__SHOT1_URL__", "__SHOT2_URL__"].iter().all(|k| fill.contains(k) && text.contains(k)));
+    assert!(["__GAME_NAME__", "__CLIP_URL__", "__CLIP2_URL__", "__CLIP3_URL__", "__LOGO_URL__", "__SHOT1_URL__", "__SHOT2_URL__"].iter().all(|k| fill.contains(k) && text.contains(k)));
     let ok = Command::new("ffmpeg").args(["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=#3366ff:s=96x54,format=rgba", "-frames:v", "1"]).arg(sv.dir.join("banner.png")).status().unwrap();
     assert!(ok.success());
-    text = text.replace("__GAME_NAME__", "시험 게임").replace("__CLIP_URL__", "clip.mp4").replace("__LOGO_URL__", "banner.png").replace("__SHOT1_URL__", "banner.png").replace("__SHOT2_URL__", "banner.png");
+    text = text.replace("__GAME_NAME__", "시험 게임").replace("__CLIP_URL__", "clip.mp4").replace("__CLIP2_URL__", "clip.mp4").replace("__CLIP3_URL__", "clip.mp4").replace("__LOGO_URL__", "banner.png").replace("__SHOT1_URL__", "banner.png").replace("__SHOT2_URL__", "banner.png");
     let mut doc: Value = serde_json::from_str(&text).unwrap();
     // 시험 소재는 4초 사인파라 박자가 없다 — 박자 시각과 소리 길이만 소재에 맞춘다(안내가 일러 준 바꿀 값).
     doc["theme"]["font"]["display"] = json!(font());
@@ -633,7 +633,7 @@ fn find_game_assets_over_mcp_feeds_a_document_that_renders() {
     assert_eq!(reqs.lock().unwrap()[1], json!({"name": "시험 게임"}));
     // 돌아온 주소로 본보기 문서를 채워 검증·렌더한다
     let (_, g) = api(&sv, "GET", "/authoring-guide", None);
-    let text = g["example"].to_string().replace("__GAME_NAME__", "시험 게임").replace("__CLIP_URL__", "clip.mp4").replace("__LOGO_URL__", &logo).replace("__SHOT1_URL__", &s1).replace("__SHOT2_URL__", &s2);
+    let text = g["example"].to_string().replace("__GAME_NAME__", "시험 게임").replace("__CLIP_URL__", "clip.mp4").replace("__CLIP2_URL__", "clip.mp4").replace("__CLIP3_URL__", "clip.mp4").replace("__LOGO_URL__", &logo).replace("__SHOT1_URL__", &s1).replace("__SHOT2_URL__", &s2);
     let mut doc: Value = serde_json::from_str(&text).unwrap();
     doc["theme"]["font"]["display"] = json!(font());
     doc["audio"][0]["out"] = json!(4.0);
@@ -667,4 +667,46 @@ fn find_game_assets_reports_not_found_and_unreachable() {
     let (s, v) = api(&down, "POST", "/game-assets/lookup", Some(&json!({"appid": "1"})));
     assert_eq!(s, 502, "{v}");
     assert_eq!(v["error"]["code"], json!("INTEGRATION_UNREACHABLE"), "{v}");
+}
+
+/// scout_trailer(MCP): 앞의 검은 도입·끝의 검은 화면은 건너뛸 구간으로, 가운데 움직이는 장면은 후보로 — 접촉 시트(그림)가 함께 온다.
+#[test]
+fn scout_trailer_skips_black_head_and_tail_and_picks_moving_scene() {
+    let (sp, _) = fake_storage();
+    let sv = start("scout", sp);
+    let src = sv.dir.join("scout-src.mp4");
+    // 검정 3초 → 움직이는 장면 10초 → 검정 3초(소리는 가운데에만 — 사인파)
+    let ok = Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=24:d=3", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=10", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=24:d=3",
+            "-f", "lavfi", "-i", "sine=f=440:d=16", "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0,format=yuv420p[v]", "-map", "[v]", "-map", "3:a", "-shortest"])
+        .arg(&src)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let call = |id: u32, name: &str, args: Value| -> Value {
+        let (s, b, _) = http(sv.mcp, "POST", "/mcp", Some(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}})), &[]);
+        assert_eq!(s, 200);
+        serde_json::from_slice::<Value>(&b).unwrap()["result"].clone()
+    };
+    let r = call(1, "scout_trailer", json!({"source": src.to_string_lossy(), "length": 4, "max": 2}));
+    assert!(r["isError"].is_null(), "{r}");
+    let v: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+    let skips = v["skip"].as_array().unwrap();
+    assert!(skips.iter().any(|s| s["start"].as_f64().unwrap() <= 0.25 && s["end"].as_f64().unwrap() >= 2.5 && s["reason"].as_str().unwrap().starts_with("도입")), "{v}");
+    assert!(skips.iter().any(|s| s["end"].as_f64().unwrap() >= 15.5 && s["reason"].as_str().unwrap().starts_with("끝")), "{v}");
+    let c = v["candidates"].as_array().unwrap();
+    assert!(!c.is_empty(), "{v}");
+    for x in c {
+        let (a, b) = (x["start"].as_f64().unwrap(), x["start"].as_f64().unwrap() + x["duration"].as_f64().unwrap());
+        assert!(a >= 2.5 && b <= 13.5, "후보가 검은 구간에 걸쳤다: {x}");
+    }
+    // 접촉 시트: 주소가 있고 PNG 파일이 실제로 있고 이미지가 응답에 실린다
+    assert!(v["contactSheet"]["url"].as_str().unwrap().starts_with("/video/apis/files/frames/"));
+    let png = v["contactSheet"]["png"].as_str().unwrap();
+    assert!(std::fs::read(png).unwrap().starts_with(&[0x89, b'P', b'N', b'G']));
+    assert_eq!(r["content"][1]["type"], json!("image"));
+    // videoId만 주고 연동 앱이 없으면 공통 오류로 알린다
+    let e = call(2, "scout_trailer", json!({"videoId": "abc"}));
+    assert_eq!(e["isError"], json!(true));
+    assert!(e["content"][0]["text"].as_str().unwrap().contains("INTEGRATION_UNREACHABLE"));
 }

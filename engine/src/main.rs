@@ -1,4 +1,4 @@
-//! video CLI — validate · frame · render · inspect · beats · timeline · settings · formats · serve · mcp. 출력은 JSON 한 덩어리(AI가 읽는다).
+//! video CLI — validate · frame · render · inspect · beats · scout · timeline · settings · formats · serve · mcp. 출력은 JSON 한 덩어리(AI가 읽는다).
 mod beat;
 mod doc;
 mod httpc;
@@ -8,6 +8,7 @@ mod media;
 mod ops;
 mod render;
 mod resolve;
+mod scout;
 mod server;
 mod settings;
 mod store;
@@ -95,6 +96,18 @@ fn main() -> Result<()> {
                     "minConfidence": minc, "beats": b.map(|b| b.times)})
             );
         }
+        "scout" => {
+            // video scout <소재> [--length 초] [--max 개수] [--sheet 출력.png]: 쓸 만한 구간 후보·건너뛸 구간을 JSON으로, 접촉 시트를 PNG로 낸다.
+            let p = args.get(1).context("소재 경로가 필요하다")?;
+            let length: f64 = arg(&args, "--length").map(|v| v.parse()).transpose()?.unwrap_or(5.0);
+            let max: usize = arg(&args, "--max").map(|v| v.parse()).transpose()?.unwrap_or(5);
+            let s = scout::scout(p, length, max)?;
+            let mut v = s.to_json();
+            if let Some(png) = arg(&args, "--sheet") {
+                v["contactSheet"] = serde_json::json!({"png": png, "rows": scout::contact_sheet(p, &s, Path::new(&png))?});
+            }
+            println!("{v}");
+        }
         "timeline" => {
             // video timeline <문서>: 줄별 요소 목록(id·종류·시작·끝·글자)과 박자 시각.
             let (d, _, rep) = checked(args.get(1).context("문서 경로가 필요하다")?)?;
@@ -127,7 +140,7 @@ fn main() -> Result<()> {
             let mcp_port: Option<u16> = if args.iter().any(|a| a == "--no-mcp") { None } else { Some(arg(&args, "--mcp-port").map(|v| v.parse()).transpose()?.unwrap_or(3510)) };
             server::serve(ctx, port, mcp_port)?;
         }
-        _ => bail!("쓰는 법: video <validate|frame|render|inspect|beats|timeline|settings|formats|serve|mcp> …"),
+        _ => bail!("쓰는 법: video <validate|frame|render|inspect|beats|scout|timeline|settings|formats|serve|mcp> …"),
     }
     Ok(())
 }

@@ -7,7 +7,7 @@ use crate::resolve::{self, BeatReport};
 use crate::settings::{self, Quality};
 use crate::store::Store;
 use crate::util::{new_id, ApiError, ApiResult};
-use crate::{beat, httpc, media, timeline};
+use crate::{beat, httpc, media, scout, timeline};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -409,6 +409,49 @@ pub fn fetch_clip(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
     relay(httpc::post_json(&url, &body, 900), "연동 API(구간 내려받기)")
 }
 
+/// 예고편 한 편에서 쓸 만한 구간 후보와 건너뛸 구간(제작사 로고·검은 도입·끝 카드)을 잰 값으로 낸다 + 접촉 시트(그림 한 장).
+/// `videoId`면 연동 API로 **낮은 화질(maxHeight 기본 360)** 사본을 한 번만 받아 캐시한다(objectKey 고정 — 같은 영상은 다시 받지 않는다).
+/// 시험·오프라인은 `source`(파일 경로·주소)를 직접 준다. 후보는 길이 `length`(기본 5초)·개수 `max`(기본 5).
+pub fn scout_trailer(ctx: &Ctx, a: &Value) -> ApiResult<(Value, Option<String>)> {
+    let length = f_arg(a, "length")?.unwrap_or(5.0);
+    if !(1.0..=20.0).contains(&length) {
+        return Err(ApiError::bad("INVALID_ARGUMENT", "length는 1~20초"));
+    }
+    let max = a.get("max").and_then(|v| v.as_u64()).unwrap_or(5).clamp(1, 10) as usize;
+    let (src, fetched) = match (s_arg(a, "source"), s_arg(a, "videoId")) {
+        (Some(p), _) => (p.to_string(), Value::Null),
+        (None, Some(vid)) => {
+            let max_h = a.get("maxHeight").and_then(|v| v.as_u64()).unwrap_or(360);
+            let scan = f_arg(a, "scanSeconds")?.unwrap_or(300.0);
+            let bucket = s_arg(a, "bucket").unwrap_or("switch-game-video");
+            let body = json!({"videoId": vid, "startSeconds": 0, "durationSeconds": scan, "bucketName": bucket, "maxHeight": max_h,
+                "objectKey": format!("video-engine-scout/{vid}-{max_h}p.mp4")});
+            let url = format!("{}/integration/apis/youtube/clips", ctx.integration);
+            let r = relay(httpc::post_json(&url, &body, 900), "연동 API(훑어볼 낮은 화질 사본)")?;
+            let u = r["videoUrl"].as_str().ok_or_else(|| ApiError::new(502, "INTEGRATION_FAILED", "응답에 videoUrl이 없다"))?.to_string();
+            (u.clone(), json!({"videoUrl": u, "maxHeight": max_h, "scanSeconds": scan, "reused": r["reused"]}))
+        }
+        _ => return Err(ApiError::bad("MISSING_ARGUMENT", "videoId(find_trailer 결과) 또는 source가 필요하다")),
+    };
+    let s = scout::scout(&src, length, max).map_err(|e| ApiError::bad("SCOUT_FAILED", format!("{e:#}")))?;
+    let mut out = s.to_json();
+    out["fetched"] = fetched;
+    out["note"] = json!("후보 start·duration을 fetch_clip의 start·duration에 그대로 준다(in:0을 그대로 쓰지 않는다). skip 구간은 쓰지 않는다. 접촉 시트: 위에서부터 후보 줄(왼쪽 위 흰 네모 수 = 순위), 마지막 빨간 테두리 줄은 건너뛸 구간 대표 프레임");
+    let mut png = None;
+    if a.get("sheet").and_then(|v| v.as_bool()) != Some(false) {
+        let name = format!("{}.png", new_id());
+        let path = ctx.data.join("frames").join(&name);
+        match scout::contact_sheet(&src, &s, &path) {
+            Ok(rows) => {
+                out["contactSheet"] = json!({"url": format!("/video/apis/files/frames/{name}"), "png": path.to_string_lossy(), "rows": rows});
+                png = Some(path.to_string_lossy().to_string());
+            }
+            Err(e) => out["contactSheet"] = json!({"error": format!("{e:#}")}),
+        }
+    }
+    Ok((out, png))
+}
+
 /// 게임 하나의 로고·배너·히어로·스크린샷·대표 색 소재를 찾아 파일 저장소 주소로 돌려준다 — 연동 API `POST /integration/apis/game-assets/lookup`.
 /// `appid`(스팀) 또는 `name`(스팀 상점 이름과 같아야 한다) 중 하나가 필요하다. 응답(`logo`·`banner`·`hero`·`screenshots[]`의 `url`·`hasAlpha`·`width`·`height`, `colors`, `missing`, `notice`)은 그대로 전한다.
 pub fn find_game_assets(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
@@ -451,7 +494,7 @@ pub fn authoring_guide() -> Value {
         "guide": include_str!("../guide/authoring-guide.md"),
         "exampleName": "gameIntro",
         "example": serde_json::from_str::<Value>(include_str!("../guide/game-intro.example.json")).unwrap_or(Value::Null),
-        "exampleFill": "__GAME_NAME__(게임 이름)·__CLIP_URL__(fetch_clip의 videoUrl)·__LOGO_URL__(find_game_assets의 logo.url — 배경 투명 로고. logo가 없으면 banner.url을 쓰되 hook·outro의 가장자리를 어둡게 녹인다)·__SHOT1_URL__·__SHOT2_URL__(find_game_assets의 screenshots[0].url·[1].url, 하나뿐이면 같은 주소)를 바꾼다. audio.out은 소재 길이 이하로, untilBeat·onBeat·fromBeat·atBeat 번호는 extract_beats 결과 박자 수에 맞춰 바꾼다. 글은 게임에 맞게 고친다.",
+        "exampleFill": "__GAME_NAME__(게임 이름)·__CLIP_URL__·__CLIP2_URL__·__CLIP3_URL__(scout_trailer가 고른 서로 다른 후보 구간 1·2·3위를 fetch_clip으로 받은 videoUrl — 장면마다 다른 구간이 깔린다. 소리·박자는 __CLIP_URL__(game)만 쓴다. 후보가 하나뿐이면 셋에 같은 주소)·__LOGO_URL__(find_game_assets의 logo.url — 배경 투명 로고. logo가 없으면 banner.url을 쓰되 hook·outro의 가장자리를 어둡게 녹인다)·__SHOT1_URL__·__SHOT2_URL__(find_game_assets의 screenshots[0].url·[1].url, 하나뿐이면 같은 주소)를 바꾼다. audio.out은 소재 길이 이하로, untilBeat·onBeat·fromBeat·atBeat 번호는 extract_beats 결과 박자 수에 맞춰 바꾼다. 글은 게임에 맞게 고친다.",
     })
 }
 
