@@ -214,7 +214,11 @@ flowchart LR
 
 | 항목 | 뜻 |
 |---|---|
-| `element.kind: "shape"` + `shape` | `{type: rect\|rrect\|line, radius, fill, gradient: {from, to, angle}}`. 테두리는 `style.stroke`, 투명도 `style.opacity`. `line`은 박스 왼위→오른아래 대각선을 `style.stroke`로 그린다. 그라데이션 각도는 도(0=왼→오른쪽, 90=위→아래), `fill`보다 우선. 색은 `#rrggbbaa`(알파)·`$테마색` 가능 |
+| `element.kind: "shape"` + `shape` | `{type: rect\|rrect\|ellipse\|line, radius, fill, gradient: {from, to, angle}}`. 테두리는 `style.stroke`, 투명도 `style.opacity`. `line`은 박스 왼위→오른아래 대각선을 `style.stroke`로 그린다. 그라데이션 각도는 도(0=왼→오른쪽, 90=위→아래), `fill`보다 우선. 색은 `#rrggbbaa`(알파)·`$테마색` 가능 |
+| `element.kind: "text"` + `count` | `{from(기본 0), seconds(기본 1), delay}` — `value` 안 첫 숫자가 `from`에서 `value`의 숫자까지 올라간다(`ease_out`). 끝값·소수 자릿수·천 단위 쉼표·앞뒤 기호는 `value` 모양을 따른다(`rich.rs`). 숫자 자리는 끝값 첫 글자의 색·굵기. 보이기 시작한 뒤부터 센다 |
+| `element.kind: "text"` + `spans` | `[{text, color, weight}]` — `text`와 같은 글자 구간이 `value`에 나타나는 모든 자리를 다른 색·굵기로(뒤 항목이 덮는다). 굵기마다 서체를 따로 만들고 줄바꿈·폭도 글자별 굵기로 잰다. 가변 서체 전제(고정 굵기 서체는 굵기가 안 바뀐다) |
+| `element.kind: "chart"` + `chart` | `{type: line\|bar, values[], min, max, color, seconds(기본 0.8), delay}`. line: `width`·`fill`(선 아래 위→아래 투명 그라데이션)·`dot`, 선 길이를 따라 왼쪽부터 그어진다. bar: `colors[]`·`gap`·`radius`, 0 기준선에서 막대마다 시차를 두고 자란다. 범위 기본은 값의 최소·최대(bar는 0 포함). 박스 안쪽 전체가 그림 영역 — 값 라벨·축은 글자·도형 요소로 얹는다 |
+| `background.ambient` | `{kind: drift, from, to, angle, swing, period, glow, glowOpacity}` — 그라데이션 각도가 `swing`도만큼 `period`초 주기로 흔들리고 빛무리 둘이 떠다닌다. 시각은 영상 전체 기준이라 장면이 이어져도 끊기지 않는다. 소재 클립 아래(배경 색 자리)에 그린다 |
 | `element.kind: "image"` + `source` + `fit` | `sources.<이름>.kind: "image"`(PNG·JPG·WebP, 로컬 또는 http(s) 주소). `fit: contain`(기본)\|`cover`(박스 밖은 잘림). 원격·비PNG는 `~/.cache/video-engine/`에 PNG로 풀어 쓴다. **정적 ffmpeg가 https 주소를 받다 죽어(실측: segfault) 원격 이미지는 curl로 받고 ffmpeg는 변환만 한다.** 이미지는 PNG 디코드 후 박스에 이중 3차 보간으로 그린다 |
 | 도형·이미지 모션 | `motion.preset`: `fade`·`fade-up`·`scale-in`·`slide-left`·`slide-right`(투명도·이동·배율), `wipe-in`. `stagger`는 글자 전용 |
 | `motion.preset: wipe-in` | 요소를 한 장에 그려 두고 왼쪽에서 오른쪽으로 열리는 가림판으로 합성한다(글자·도형·이미지 공통) |
@@ -253,7 +257,7 @@ flowchart LR
 | 결과 검사 | 정지 프레임 구간은 `intended: true`(§11). 슬로모는 계속 움직여 이상으로 안 잡힌다 |
 | `transition.softness` (wipe) | 0~1(기본 0 = 직선), 이동 축 길이에 대한 가장자리 띠 폭 비율. 축을 0~1로 정규화해 띠 안에서 알파가 smoothstep으로 오른다(`front = e·(1+softness)`라 끝에서 띠가 화면을 벗어난다). 0이면 3판과 같은 직선 경로 |
 | `motion.softness` (wipe-in) | 같은 뜻 — 열리는 길이(박스 폭+양쪽 여백)에 대한 띠 폭 비율. `element_rect`의 열린 폭은 띠 끝까지(`×(1+softness)`)로 잰다 |
-| 도형 `style.shadow` | `{dx, dy, blur, color}` — 글자와 같은 형식. `rect`·`rrect`(채움+테두리 실루엣)에 쓴다. `line`·`image`에는 못 쓴다(검증이 거절). 실루엣을 번짐 여백을 둔 레이어에 그려 상자 흐림(반지름 blur/2, 가로·세로 한 번씩)을 먹이고 (dx, dy)만큼 옮겨 도형 아래에 합성한다. 모션의 이동·배율·투명도를 따른다 |
+| 도형 `style.shadow` | `{dx, dy, blur, color}` — 글자와 같은 형식. `rect`·`rrect`·`ellipse`(채움+테두리 실루엣)에 쓴다. `line`·`image`에는 못 쓴다(검증이 거절). 실루엣을 번짐 여백을 둔 레이어에 그려 상자 흐림(반지름 blur/2, 가로·세로 한 번씩)을 먹이고 (dx, dy)만큼 옮겨 도형 아래에 합성한다. 모션의 이동·배율·투명도를 따른다 |
 | 요소 위치와 그림자 | `element_rect`는 그림자를 넣지 않는다(글자 그림자와 같은 규칙) — 도형의 `x…h`는 도형 자체의 자리다 |
 
 시험 영상: `scripts/intro-test.sh`(템플릿 `trial/intro.template.json`에 4판 어휘 반영: pace 장면 0.4~1.5초 0.35배, zoomin 장면 1.0~1.8초 정지, action 전환 wipe `softness 0.35`, 가림막 글자 `softness 0.4`, 패널·칩 그림자). 결과 `trial/out/intro-engine4.mp4`(18.9초 1080x1920, 소리 포함), 렌더 39.1초(영상 1초에 약 2.07초). 정지 구간의 프레임 반복을 접촉 시트로 눈으로도 확인했다. 한 번에 다시 만들기: `scripts/intro-test.sh U8lJRcUeEMs 4 19 1145350 "Hades II" … intro-engine4`(연동 API 3360·파일 저장소 3340 필요).

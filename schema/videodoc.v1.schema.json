@@ -336,6 +336,22 @@
                 }
               }
             },
+            "ambient": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "from", "to"],
+              "properties": {
+                "kind": {"enum": ["drift"]},
+                "from": {"$ref": "#/$defs/color"},
+                "to": {"$ref": "#/$defs/color"},
+                "angle": {"type": "number", "description": "기준 각도(도, 0=왼→오른쪽, 90=위→아래, 기본 90)"},
+                "swing": {"type": "number", "description": "각도가 흔들리는 폭(도, 기본 20)"},
+                "period": {"type": "number", "exclusiveMinimum": 0, "description": "한 번 흔들리는 데 걸리는 초(기본 10)"},
+                "glow": {"$ref": "#/$defs/color", "description": "빛무리 색(없으면 빛무리 없음)"},
+                "glowOpacity": {"type": "number", "minimum": 0, "maximum": 1, "description": "빛무리 세기(기본 0.18)"}
+              },
+              "description": "소재 클립 없는 장면에 깔 은은한 배경 움직임. 시각은 영상 전체 기준이라 장면이 이어져도 끊기지 않는다"
+            },
             "grade": {
               "type": "object",
               "additionalProperties": false,
@@ -457,7 +473,8 @@
           "enum": [
             "text",
             "shape",
-            "image"
+            "image",
+            "chart"
           ]
         },
         "value": {
@@ -631,9 +648,6 @@
             }
           }
         },
-        "layer": {
-          "type": "integer"
-        },
         "shape": {
           "type": "object",
           "additionalProperties": false,
@@ -645,6 +659,7 @@
               "enum": [
                 "rect",
                 "rrect",
+                "ellipse",
                 "line"
               ]
             },
@@ -677,7 +692,52 @@
               }
             }
           },
-          "description": "kind: shape 전용. line은 박스 왼위→오른아래 대각선을 style.stroke로 그린다"
+          "description": "kind: shape 전용. ellipse는 박스에 내접하는 타원(정사각 박스면 원). 테두리만 그리려면 fill 없이 style.stroke. line은 박스 왼위→오른아래 대각선을 style.stroke로 그린다"
+        },
+        "count": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "from": {"type": "number", "description": "시작값(기본 0)"},
+            "seconds": {"type": "number", "exclusiveMinimum": 0, "description": "올라가는 데 걸리는 초(기본 1)"},
+            "delay": {"type": "number", "minimum": 0, "description": "보이기 시작한 뒤 기다리는 초"}
+          },
+          "description": "kind: text 전용. value 안의 첫 숫자가 from에서 value의 숫자까지 올라간다. 소수 자릿수·천 단위 쉼표·앞뒤 기호(예: $·▲·%)는 value 모양 그대로"
+        },
+        "spans": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["text"],
+            "properties": {
+              "text": {"type": "string", "minLength": 1, "description": "value 안에 있는 글자 구간(나타나는 모든 자리에 적용)"},
+              "color": {"$ref": "#/$defs/color"},
+              "weight": {"type": "integer", "minimum": 100, "maximum": 900}
+            }
+          },
+          "description": "kind: text 전용. 일부 글자만 다른 색·굵기로(color·weight 중 하나 이상). 뒤 항목이 앞 항목을 덮는다"
+        },
+        "chart": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "values"],
+          "properties": {
+            "type": {"enum": ["line", "bar"]},
+            "values": {"type": "array", "minItems": 1, "items": {"type": "number"}},
+            "min": {"type": "number"},
+            "max": {"type": "number"},
+            "color": {"$ref": "#/$defs/color"},
+            "colors": {"type": "array", "items": {"$ref": "#/$defs/color"}, "description": "bar 전용. 막대마다 색(값과 같은 개수)"},
+            "width": {"type": "number", "exclusiveMinimum": 0, "description": "line 전용. 선 굵기 px(기본 6)"},
+            "fill": {"$ref": "#/$defs/color", "description": "line 전용. 선 아래를 칠하는 색(아래로 갈수록 투명)"},
+            "dot": {"type": "boolean", "description": "line 전용. 끝점 표시(기본 true)"},
+            "gap": {"type": "number", "minimum": 0, "maximum": 0.9, "description": "bar 전용. 막대 간격 비율(기본 0.3)"},
+            "radius": {"type": "number", "minimum": 0, "description": "bar 전용. 모서리 반지름 px"},
+            "seconds": {"type": "number", "minimum": 0, "description": "그려지는 데 걸리는 초(기본 0.8, 0이면 처음부터 다 그려짐)"},
+            "delay": {"type": "number", "minimum": 0}
+          },
+          "description": "kind: chart 전용. 박스 안에 값 배열을 선(왼쪽부터 그어짐)·막대(바닥에서 차례로 자람)로 그린다. 범위는 min·max(기본 값의 최소·최대, bar는 0 포함)"
         },
         "fit": {
           "enum": [

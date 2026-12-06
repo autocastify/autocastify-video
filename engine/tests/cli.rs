@@ -545,3 +545,196 @@ fn shadow_rules_and_softness_ranges_are_validated() {
     assert_ne!(code, 0);
     assert!(problems(&v).contains("0~1"), "{v}");
 }
+
+// ---- 시세 영상 기능: 숫자 올라가기·그래프·일부 글자 강조·배경 움직임·원 ----
+
+/// 프레임 PNG 전체에서 조건에 맞는 픽셀 수(rgb24).
+fn count_px(png: &Path, f: impl Fn(u8, u8, u8) -> bool) -> usize {
+    let o = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(png).args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap();
+    o.stdout.chunks(3).filter(|c| f(c[0], c[1], c[2])).count()
+}
+
+/// 글자 요소 하나만 있는 2초 장면 문서(검정 배경).
+fn one_text(extra: Value) -> Value {
+    let mut e = json!({"id": "t", "kind": "text", "value": "x", "box": {"x": 10, "y": 200, "w": 300, "h": 120},
+        "style": {"font": "display", "size": 48, "color": "#ffffff", "align": "left"}});
+    for (k, v) in extra.as_object().unwrap() {
+        e[k] = v.clone();
+    }
+    let mut s = plain_scene("a", "#000000", Value::Null);
+    s["seconds"] = json!(2.0);
+    s["elements"] = json!([e]);
+    doc(json!({}), json!([s]))
+}
+
+#[test]
+fn count_up_runs_from_start_to_final_text_and_keeps_symbols() {
+    let d = workdir("count");
+    let counted = |v: &str| one_text(json!({"value": v, "count": {"seconds": 1.0}}));
+    let fixed = |v: &str| one_text(json!({"value": v}));
+    for (final_v, zero) in [("$1,234.56 상승", "$0.00 상승"), ("▲ 3.2%", "▲ 0.0%"), ("7,000", "0")] {
+        let a = frame_twice(&d, &counted(final_v), "c0", "0.0");
+        let z = frame_twice(&d, &fixed(zero), "z0", "0.0");
+        assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&z).unwrap(), "{final_v}: 시작 프레임은 {zero}");
+        let end = frame_twice(&d, &counted(final_v), "c1", "1.5");
+        let f = frame_twice(&d, &fixed(final_v), "f1", "1.5");
+        assert_eq!(std::fs::read(&end).unwrap(), std::fs::read(&f).unwrap(), "{final_v}: 끝나면 끝값 글자와 같다");
+        let mid = frame_twice(&d, &counted(final_v), "cm", "0.5");
+        assert_ne!(std::fs::read(&mid).unwrap(), std::fs::read(&f).unwrap(), "{final_v}: 중간은 끝값이 아니다");
+        assert_ne!(std::fs::read(&mid).unwrap(), std::fs::read(&z).unwrap(), "{final_v}: 중간은 시작값이 아니다");
+    }
+    // 시작값(from)과 delay: delay 동안은 시작값에 머문다
+    let dl = one_text(json!({"value": "500", "count": {"from": 100, "seconds": 1.0, "delay": 0.5}}));
+    let a = frame_twice(&d, &dl, "d0", "0.3");
+    let z = frame_twice(&d, &fixed("100"), "d1", "0.0");
+    assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&z).unwrap(), "delay 안에는 from 값");
+}
+
+#[test]
+fn spans_color_only_the_marked_text() {
+    let d = workdir("spans");
+    let orange = |r: u8, g: u8, b: u8| r > 200 && (100..200).contains(&g) && b < 90;
+    let plain = one_text(json!({"value": "나스닥 3.2% 상승"}));
+    let sp = one_text(json!({"value": "나스닥 3.2% 상승", "spans": [{"text": "3.2%", "color": "#ff9f1c"}]}));
+    let a = frame_twice(&d, &plain, "p", "0.5");
+    let b = frame_twice(&d, &sp, "s", "0.5");
+    assert_eq!(count_px(&a, orange), 0);
+    let n = count_px(&b, orange);
+    assert!(n > 100, "강조 구간만 주황: {n}");
+    assert!(count_px(&b, |r, g, bb| r > 240 && g > 240 && bb > 240) > 100, "나머지는 그대로 흰색");
+    // 숫자가 올라가는 중에도 강조색이 유지된다
+    let both = one_text(json!({"value": "나스닥 3.2% 상승", "count": {"seconds": 1.0}, "spans": [{"text": "3.2%", "color": "#ff9f1c", "weight": 900}]}));
+    let m = frame_twice(&d, &both, "m", "0.5");
+    assert!(count_px(&m, orange) > 50, "올라가는 숫자도 강조색");
+    // 굵기: 900이 400보다 칠한 면적이 넓다
+    let heavy = one_text(json!({"value": "1234", "spans": [{"text": "1234", "weight": 900}]}));
+    let light = one_text(json!({"value": "1234", "style": {"font": "display", "size": 48, "color": "#ffffff", "weight": 400}}));
+    let (h, l) = (frame_twice(&d, &heavy, "h", "0.5"), frame_twice(&d, &light, "l", "0.5"));
+    let lit = |p: &Path| count_px(p, |r, _, _| r > 128);
+    assert!(lit(&h) > lit(&l), "굵기 900이 더 굵다: {} vs {}", lit(&h), lit(&l));
+}
+
+#[test]
+fn charts_draw_progressively_and_bars_grow_from_the_floor() {
+    let d = workdir("chart");
+    let mk = |chart: Value| {
+        let mut s = plain_scene("a", "#000000", Value::Null);
+        s["seconds"] = json!(2.0);
+        s["elements"] = json!([{"id": "c", "kind": "chart", "box": {"x": 20, "y": 100, "w": 280, "h": 200}, "chart": chart}]);
+        doc(json!({}), json!([s]))
+    };
+    let green = |r: u8, g: u8, b: u8| g > 200 && r < 60 && b < 60;
+    let line = mk(json!({"type": "line", "values": [0, 1, 0.5, 1], "color": "#00ff00", "seconds": 1.0}));
+    let (s0, s_mid, s_end) = (frame_twice(&d, &line, "l0", "0.0"), frame_twice(&d, &line, "l1", "0.15"), frame_twice(&d, &line, "l2", "1.5"));
+    assert_eq!(count_px(&s0, green), 0, "시작 프레임엔 선이 없다");
+    let (m, e) = (count_px(&s_mid, green), count_px(&s_end, green));
+    assert!(m > 20 && e > m * 3 / 2, "선이 점점 그려진다 {m} → {e}");
+    // 아직 오른쪽 끝에는 도달하지 않았다
+    let right_only = |p: &Path| {
+        let o = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(p).args(["-vf", "crop=60:200:240:100", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap();
+        o.stdout.chunks(3).filter(|c| green(c[0], c[1], c[2])).count()
+    };
+    assert_eq!(right_only(&s_mid), 0);
+    assert!(right_only(&s_end) > 10);
+    let filled = mk(json!({"type": "line", "values": [0, 1, 0.5, 1], "color": "#00ff00", "fill": "#00ff00", "seconds": 0}));
+    let f = frame_twice(&d, &filled, "lf", "0.1");
+    assert!(count_px(&f, |_, g, _| g > 20 && g < 200) > 2000, "선 아래가 옅게 채워진다");
+    let bars = mk(json!({"type": "bar", "values": [1, 2, 3], "colors": ["#ff0000", "#00ff00", "#0000ff"], "seconds": 0}));
+    let b = frame_twice(&d, &bars, "b", "0.1");
+    assert!(near(pixel(&b, 67, 290), (255, 0, 0), 3), "첫 막대 빨강");
+    assert!(near(pixel(&b, 160, 290), (0, 255, 0), 3), "둘째 막대 초록");
+    assert!(near(pixel(&b, 253, 290), (0, 0, 255), 3), "셋째 막대 파랑");
+    assert!(near(pixel(&b, 67, 150), (0, 0, 0), 3), "가장 작은 막대 위는 비어 있다");
+    assert!(near(pixel(&b, 253, 105), (0, 0, 255), 3), "가장 큰 막대는 박스 꼭대기까지");
+    let growing = mk(json!({"type": "bar", "values": [3, 3], "color": "#ffffff", "seconds": 1.0}));
+    let g0 = frame_twice(&d, &growing, "g0", "0.0");
+    assert_eq!(count_px(&g0, |r, _, _| r > 128), 0, "시작엔 막대가 없다");
+    let g1 = frame_twice(&d, &growing, "g1", "1.5");
+    assert!(count_px(&g1, |r, _, _| r > 128) > 10000, "끝나면 다 자랐다");
+}
+
+#[test]
+fn ambient_background_moves_over_time_and_is_reproducible() {
+    let d = workdir("ambient");
+    let mk = |am: Value| {
+        let mut s = plain_scene("a", "#000000", Value::Null);
+        s["seconds"] = json!(3.0);
+        s["background"]["ambient"] = am;
+        doc(json!({}), json!([s]))
+    };
+    let still = mk(json!({"kind": "drift", "from": "#000000", "to": "#ffffff", "angle": 90, "swing": 0}));
+    let a = frame_twice(&d, &still, "st", "0.0");
+    let (top, bot) = (pixel(&a, 160, 2), pixel(&a, 160, 565));
+    assert!(top.0 < 10 && bot.0 > 245, "위 {top:?} 아래 {bot:?}: 위에서 아래로 어두움→밝음");
+    let b = frame_twice(&d, &still, "st2", "2.0");
+    assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap(), "swing·glow 없으면 움직이지 않는다");
+    let moving = mk(json!({"kind": "drift", "from": "#0a1430", "to": "#18305c", "swing": 40, "period": 4, "glow": "#4d7cff", "glowOpacity": 0.4}));
+    let (m0, m1) = (frame_twice(&d, &moving, "m0", "0.0"), frame_twice(&d, &moving, "m1", "1.0"));
+    assert_ne!(std::fs::read(&m0).unwrap(), std::fs::read(&m1).unwrap(), "시간에 따라 변한다");
+    // 장면이 이어져도 영상 전체 시각 기준: 둘째 장면 첫 프레임은 첫 장면 1프레임 뒤와 이어진다(처음으로 되돌아가지 않는다)
+    let mut s1 = plain_scene("a", "#000000", Value::Null);
+    s1["background"]["ambient"] = json!({"kind": "drift", "from": "#0a1430", "to": "#18305c", "swing": 40, "period": 4});
+    let mut s2 = s1.clone();
+    s2["id"] = json!("b");
+    let two = doc(json!({}), json!([s1, s2]));
+    let (e1, c0) = (frame_twice(&d, &two, "e1", "0.9667"), frame_twice(&d, &two, "e2", "1.0"));
+    let one = frame_twice(&d, &two, "e0", "0.0");
+    let diff = |x: &Path, y: &Path| std::fs::read(x).unwrap() != std::fs::read(y).unwrap();
+    assert!(diff(&e1, &c0) && diff(&c0, &one), "둘째 장면은 처음 자리로 돌아가지 않고 이어진다");
+}
+
+#[test]
+fn ellipse_circle_and_outline_shapes() {
+    let d = workdir("ellipse");
+    let mut s = plain_scene("a", "#000000", Value::Null);
+    s["elements"] = json!([
+        {"id": "c", "kind": "shape", "shape": {"type": "ellipse", "fill": "#00ff00"}, "box": {"x": 20, "y": 20, "w": 100, "h": 100}},
+        {"id": "o", "kind": "shape", "shape": {"type": "ellipse"}, "style": {"stroke": {"color": "#ffffff", "width": 8}}, "box": {"x": 160, "y": 20, "w": 100, "h": 100}},
+        {"id": "r", "kind": "shape", "shape": {"type": "rrect", "radius": 20}, "style": {"stroke": {"color": "#ff0000", "width": 6}}, "box": {"x": 20, "y": 200, "w": 200, "h": 100}},
+        {"id": "e", "kind": "shape", "shape": {"type": "ellipse", "fill": "#0000ff"}, "box": {"x": 20, "y": 350, "w": 200, "h": 60}}
+    ]);
+    let dc = doc(json!({}), json!([s]));
+    let (code, v, _) = run(&d, &["validate", &write(&d, "v.json", &dc)]);
+    assert_eq!(code, 0, "{v}");
+    let f = frame_twice(&d, &dc, "f", "0.5");
+    assert!(near(pixel(&f, 70, 70), (0, 255, 0), 3), "원 중앙");
+    assert!(near(pixel(&f, 22, 22), (0, 0, 0), 3), "원의 모서리 바깥은 배경");
+    assert!(near(pixel(&f, 70, 22), (0, 255, 0), 40) || pixel(&f, 70, 22).1 > 150, "원 위쪽 끝은 칠해진다");
+    assert!(near(pixel(&f, 210, 70), (0, 0, 0), 3), "테두리 원 안쪽은 비어 있다");
+    assert!(near(pixel(&f, 161, 70), (255, 255, 255), 3), "테두리 원의 선");
+    assert!(near(pixel(&f, 120, 200), (255, 0, 0), 3), "둥근 사각 테두리 윗선");
+    assert!(near(pixel(&f, 120, 250), (0, 0, 0), 3), "둥근 사각 안쪽은 비어 있다");
+    assert!(near(pixel(&f, 120, 380), (0, 0, 255), 3), "타원 중앙");
+    assert!(near(pixel(&f, 22, 352), (0, 0, 0), 3), "타원 모서리 바깥");
+}
+
+#[test]
+fn bad_count_spans_chart_and_ambient_are_rejected_and_layer_is_gone() {
+    let d = workdir("badrich");
+    let mut s = plain_scene("a", "#000000", Value::Null);
+    s["background"]["ambient"] = json!({"kind": "wave", "from": "#zzz", "to": "#000000", "period": 0, "glowOpacity": 0.5});
+    let bx = json!({"x": 10, "y": 10, "w": 200, "h": 100});
+    let st = json!({"font": "display", "size": 40, "color": "#ffffff"});
+    s["elements"] = json!([
+        {"id": "t1", "kind": "text", "value": "숫자 없음", "count": {"seconds": 1}, "box": bx, "style": st},
+        {"id": "t2", "kind": "text", "value": "3.2%", "spans": [{"text": "9.9%", "color": "#ff0000"}, {"text": "3", "color": "#nope"}, {"text": "%"}], "box": bx, "style": st},
+        {"id": "c1", "kind": "chart", "box": bx},
+        {"id": "c2", "kind": "chart", "box": bx, "chart": {"type": "pie", "values": []}},
+        {"id": "c3", "kind": "chart", "box": bx, "chart": {"type": "bar", "values": [1, 2], "colors": ["#ff0000"], "width": 3}},
+        {"id": "c4", "kind": "chart", "box": bx, "chart": {"type": "line", "values": [1]}},
+        {"id": "sh", "kind": "shape", "shape": {"type": "rect", "fill": "#ffffff"}, "box": bx, "count": {"seconds": 1}}
+    ]);
+    let (code, v, _) = run(&d, &["validate", &write(&d, "bad.json", &doc(json!({}), json!([s])))]);
+    assert_eq!(code, 2);
+    let t = problems(&v);
+    for want in ["drift만 가능", "ambient.period", "ambient.glowOpacity", "숫자(0~9)", "value 안에 없는 글자 구간", "color나 weight", "chart {type, values}", "line|bar", "유한한 숫자", "colors는 값과 같은 개수", "line에는 width", "값이 둘 이상", "글자 요소에만"] {
+        assert!(t.contains(want), "{want} 없음: {t}");
+    }
+    // layer 필드는 스키마에서 뺐다 — 엔진이 거부하는 것과 어긋나지 않는다
+    let schema = std::fs::read_to_string(format!("{}/../schema/videodoc.v1.schema.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    assert!(!schema.contains("\"layer\""));
+    let mut lay = plain_scene("a", "#000000", Value::Null);
+    lay["elements"] = json!([{"id": "x", "kind": "shape", "layer": 1, "shape": {"type": "rect", "fill": "#fff"}, "box": bx}]);
+    let (code, _, _) = run(&d, &["validate", &write(&d, "layer.json", &doc(json!({}), json!([lay])))]);
+    assert_ne!(code, 0, "layer는 받지 않는다");
+}

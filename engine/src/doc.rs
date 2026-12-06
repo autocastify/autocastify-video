@@ -113,6 +113,29 @@ pub struct Background {
     pub color: Option<String>,
     pub clip: Option<Clip>,
     pub grade: Option<Grade>,
+    /// 정지 화면에 깔리는 은은한 배경 움직임(소재 클립 없는 장면용).
+    pub ambient: Option<Ambient>,
+}
+
+/// 은은한 배경 움직임 — 두 색 그라데이션의 각도가 천천히 흔들리고 빛무리가 느리게 떠다닌다.
+/// 시각은 영상 전체 타임라인 기준이라 장면이 이어져도 움직임이 끊기지 않는다.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Ambient {
+    /// drift(하나뿐)
+    pub kind: String,
+    pub from: String,
+    pub to: String,
+    /// 기준 각도(도, 0=왼→오른쪽, 90=위→아래, 기본 90).
+    pub angle: Option<f32>,
+    /// 각도가 기준에서 흔들리는 폭(도, 기본 20).
+    pub swing: Option<f32>,
+    /// 한 번 흔들리는 데 걸리는 초(기본 10).
+    pub period: Option<f64>,
+    /// 빛무리 색(없으면 빛무리 없음)과 세기 0~1(기본 0.18).
+    pub glow: Option<String>,
+    #[serde(rename = "glowOpacity")]
+    pub glow_opacity: Option<f32>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -189,16 +212,73 @@ pub struct Element {
     pub fit: Option<String>,
     #[serde(rename = "box")]
     pub bx: BoxPx,
+    /// kind: text — 값 안의 첫 숫자가 시작값에서 끝값(= `value`의 숫자)까지 올라간다.
+    pub count: Option<Count>,
+    /// kind: text — 값 안의 일부 글자만 다른 색·굵기로.
+    #[serde(default)]
+    pub spans: Vec<Span>,
+    /// kind: chart — 값 배열을 선·막대로 그린다.
+    pub chart: Option<Chart>,
     pub style: Option<Style>,
     pub motion: Option<Motion>,
     pub visible: Option<Visible>,
 }
 
-/// 도형 — 박스를 채우는 사각·둥근 사각, 또는 박스 대각선의 선. 테두리는 `style.stroke`, 투명도는 `style.opacity`.
+/// 숫자 올라가는 효과. 끝값·소수 자릿수·천 단위 쉼표·앞뒤 기호는 `value`가 정한다.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Count {
+    /// 시작값(기본 0).
+    pub from: Option<f64>,
+    /// 올라가는 데 걸리는 초(기본 1).
+    pub seconds: Option<f64>,
+    /// 보이기 시작한 뒤 기다리는 초(기본 0).
+    pub delay: Option<f64>,
+}
+
+/// 일부 글자 강조 — `text`와 같은 글자 구간이 값 안에 나타나는 모든 자리를 칠한다.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Span {
+    pub text: String,
+    pub color: Option<String>,
+    pub weight: Option<u32>,
+}
+
+/// 그래프 — 박스 안에 `values`를 그린다. 그려지는 움직임은 `seconds`·`delay`.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Chart {
+    /// line | bar
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub values: Vec<f64>,
+    /// 값 범위(기본: 값의 최소·최대, bar는 0을 포함).
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    /// 선·막대 색(기본 흰색). bar는 `colors`로 막대마다 따로 줄 수 있다.
+    pub color: Option<String>,
+    #[serde(default)]
+    pub colors: Vec<String>,
+    /// line의 선 굵기(px, 기본 6).
+    pub width: Option<f32>,
+    /// line 아래 채움 색(위에서 아래로 투명해진다).
+    pub fill: Option<String>,
+    /// line 끝점 표시(기본 true).
+    pub dot: Option<bool>,
+    /// bar 막대 사이 간격 비율 0~0.9(기본 0.3), 모서리 반지름(px).
+    pub gap: Option<f32>,
+    pub radius: Option<f32>,
+    /// 그려지는 데 걸리는 초(기본 0.8, 0이면 처음부터 다 그려져 있다)와 기다리는 초.
+    pub seconds: Option<f64>,
+    pub delay: Option<f64>,
+}
+
+/// 도형 — 박스를 채우는 사각·둥근 사각·타원(정사각 박스면 원), 또는 박스 대각선의 선. 테두리는 `style.stroke`, 투명도는 `style.opacity`.
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Shape {
-    /// rect | rrect | line
+    /// rect | rrect | ellipse | line
     #[serde(rename = "type")]
     pub kind: String,
     /// rrect의 모서리 반지름(px).

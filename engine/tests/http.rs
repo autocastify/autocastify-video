@@ -396,7 +396,7 @@ fn mcp_tools_over_http() {
     let call = |id: u32, name: &str, args: Value| rpc(id, "tools/call", json!({"name": name, "arguments": args}))["result"].clone();
     let d = call(3, "describe_schema", json!({}));
     let desc: Value = serde_json::from_str(d["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(desc["vocabulary"]["elementKinds"], json!(["text", "shape", "image"]));
+    assert_eq!(desc["vocabulary"]["elementKinds"], json!(["text", "shape", "image", "chart"]));
     assert!(desc["vocabulary"]["transitions"].as_array().unwrap().contains(&json!("wipe")));
     assert!(desc["schema"]["properties"]["meta"].is_object());
     // 설명 예시 문서가 실제로 스키마의 키만 쓴다 — 서버가 받아들이는 최소 문서로 검증한다.

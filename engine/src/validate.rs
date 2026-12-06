@@ -154,6 +154,23 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
                     add(&mut p, format!("{sp}.background.color"), format!("색을 풀 수 없다: {c}"));
                 }
             }
+            if let Some(am) = &bg.ambient {
+                let ap = format!("{sp}.background.ambient");
+                if am.kind != "drift" {
+                    add(&mut p, format!("{ap}.kind"), format!("drift만 가능: {}", am.kind));
+                }
+                for (n, c) in [("from", Some(&am.from)), ("to", Some(&am.to)), ("glow", am.glow.as_ref())] {
+                    if c.is_some_and(|c| doc.resolve_color(c).and_then(|x| parse_hex(&x)).is_none()) {
+                        add(&mut p, format!("{ap}.{n}"), format!("색을 풀 수 없다: {}", c.map_or("", |c| c.as_str())));
+                    }
+                }
+                if am.period.is_some_and(|x| x <= 0.0) {
+                    add(&mut p, format!("{ap}.period"), "0보다 커야 한다".into());
+                }
+                if am.glow_opacity.is_some_and(|x| !(0.0..=1.0).contains(&x)) || am.glow_opacity.is_some() && am.glow.is_none() {
+                    add(&mut p, format!("{ap}.glowOpacity"), "0~1이고 glow 색과 함께 쓴다".into());
+                }
+            }
             if let Some(c) = &bg.clip {
                 match doc.sources.get(&c.source) {
                     None => add(&mut p, format!("{sp}.background.clip.source"), format!("sources에 없다: {}", c.source)),
@@ -216,9 +233,15 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
             if !eids.insert(e.id.clone()) {
                 add(&mut p, format!("{ep}.id"), format!("장면 안에서 요소 id가 겹친다: {}", e.id));
             }
-            if !["text", "shape", "image"].contains(&e.kind.as_str()) {
-                add(&mut p, format!("{ep}.kind"), format!("text|shape|image만 가능: {}", e.kind));
+            if !["text", "shape", "image", "chart"].contains(&e.kind.as_str()) {
+                add(&mut p, format!("{ep}.kind"), format!("text|shape|image|chart만 가능: {}", e.kind));
                 continue;
+            }
+            if e.kind != "text" && (e.count.is_some() || !e.spans.is_empty()) {
+                add(&mut p, format!("{ep}.count"), "count·spans는 글자 요소에만 쓴다".into());
+            }
+            if e.kind != "chart" && e.chart.is_some() {
+                add(&mut p, format!("{ep}.chart"), "chart는 chart 요소에만 쓴다".into());
             }
             let b = &e.bx;
             if b.w <= 0.0 || b.h <= 0.0 {
@@ -255,7 +278,7 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
                 }
                 if let Some(sd) = &st.shadow {
                     if e.kind != "shape" || e.shape.as_ref().is_some_and(|x| x.kind == "line") {
-                        add(&mut p, format!("{ep}.style.shadow"), "그림자는 글자와 rect·rrect 도형에만 쓸 수 있다".into());
+                        add(&mut p, format!("{ep}.style.shadow"), "그림자는 글자와 rect·rrect·ellipse 도형에만 쓸 수 있다".into());
                     }
                     if bad(&sd.color) {
                         add(&mut p, format!("{ep}.style.shadow.color"), format!("색을 풀 수 없다: {}", sd.color));
@@ -273,6 +296,47 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
                     if e.fit.as_deref().is_some_and(|f| f != "contain" && f != "cover") {
                         add(&mut p, format!("{ep}.fit"), "contain|cover".into());
                     }
+                } else if e.kind == "chart" {
+                    if e.source.is_some() || e.fit.is_some() || e.shape.is_some() {
+                        add(&mut p, format!("{ep}.chart"), "chart 요소에는 source·fit·shape를 쓸 수 없다".into());
+                    }
+                    match &e.chart {
+                        None => add(&mut p, format!("{ep}.chart"), "chart 요소에는 chart {type, values}가 필요하다".into()),
+                        Some(c) => {
+                            let cp = format!("{ep}.chart");
+                            if c.kind != "line" && c.kind != "bar" {
+                                add(&mut p, format!("{cp}.type"), "line|bar".into());
+                            }
+                            if c.values.is_empty() || c.values.iter().any(|v| !v.is_finite()) {
+                                add(&mut p, format!("{cp}.values"), "유한한 숫자가 하나 이상 필요하다".into());
+                            }
+                            if c.kind == "line" && c.values.len() < 2 {
+                                add(&mut p, format!("{cp}.values"), "line은 값이 둘 이상이어야 선이 된다".into());
+                            }
+                            if let (Some(a), Some(z)) = (c.min, c.max) {
+                                if a >= z {
+                                    add(&mut p, format!("{cp}.min"), "min은 max보다 작아야 한다".into());
+                                }
+                            }
+                            if c.seconds.is_some_and(|x| x < 0.0) || c.delay.is_some_and(|x| x < 0.0) {
+                                add(&mut p, format!("{cp}.seconds"), "seconds·delay는 0 이상".into());
+                            }
+                            if c.gap.is_some_and(|g| !(0.0..=0.9).contains(&g)) {
+                                add(&mut p, format!("{cp}.gap"), "0~0.9".into());
+                            }
+                            if c.kind == "line" && (c.gap.is_some() || c.radius.is_some() || !c.colors.is_empty()) || c.kind == "bar" && (c.width.is_some() || c.fill.is_some() || c.dot.is_some()) {
+                                add(&mut p, format!("{cp}.type"), "line에는 width·fill·dot, bar에는 colors·gap·radius만 쓴다".into());
+                            }
+                            if !c.colors.is_empty() && c.colors.len() != c.values.len() {
+                                add(&mut p, format!("{cp}.colors"), "colors는 값과 같은 개수여야 한다".into());
+                            }
+                            for (n, col) in c.color.iter().map(|x| ("color".to_string(), x)).chain(c.fill.iter().map(|x| ("fill".to_string(), x))).chain(c.colors.iter().enumerate().map(|(i, x)| (format!("colors[{i}]"), x))) {
+                                if bad(col) {
+                                    add(&mut p, format!("{cp}.{n}"), format!("색을 풀 수 없다: {col}"));
+                                }
+                            }
+                        }
+                    }
                 } else {
                     if e.source.is_some() || e.fit.is_some() {
                         add(&mut p, format!("{ep}.source"), "shape 요소에는 source·fit을 쓸 수 없다".into());
@@ -280,8 +344,8 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
                     match &e.shape {
                         None => add(&mut p, format!("{ep}.shape"), "shape 요소에는 shape {type, fill|gradient}가 필요하다".into()),
                         Some(sh) => {
-                            if !["rect", "rrect", "line"].contains(&sh.kind.as_str()) {
-                                add(&mut p, format!("{ep}.shape.type"), "rect|rrect|line".into());
+                            if !["rect", "rrect", "ellipse", "line"].contains(&sh.kind.as_str()) {
+                                add(&mut p, format!("{ep}.shape.type"), "rect|rrect|ellipse|line".into());
                             }
                             if sh.kind == "line" {
                                 if st.stroke.is_none() {
@@ -305,6 +369,29 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
             }
             if e.shape.is_some() || e.fit.is_some() {
                 add(&mut p, format!("{ep}.shape"), "text 요소에는 shape·fit을 쓸 수 없다".into());
+            }
+            if let Some(c) = &e.count {
+                if e.value.as_ref().is_none_or(|v| !v.chars().any(|c| c.is_ascii_digit())) {
+                    add(&mut p, format!("{ep}.count"), "count는 value 안에 숫자(0~9)가 있어야 쓸 수 있다".into());
+                }
+                if c.seconds.is_some_and(|x| x <= 0.0) || c.delay.is_some_and(|x| x < 0.0) || c.from.is_some_and(|x| !x.is_finite()) {
+                    add(&mut p, format!("{ep}.count"), "seconds는 0 초과, delay는 0 이상, from은 숫자".into());
+                }
+            }
+            for (si2, sp2) in e.spans.iter().enumerate() {
+                let spp = format!("{ep}.spans[{si2}]");
+                if sp2.text.is_empty() || e.value.as_ref().is_none_or(|v| !v.contains(&sp2.text)) {
+                    add(&mut p, format!("{spp}.text"), format!("value 안에 없는 글자 구간이다: {}", sp2.text));
+                }
+                if sp2.color.is_none() && sp2.weight.is_none() {
+                    add(&mut p, format!("{spp}"), "color나 weight 중 하나는 있어야 한다".into());
+                }
+                if sp2.color.as_ref().is_some_and(|c| doc.resolve_color(c).and_then(|x| parse_hex(&x)).is_none()) {
+                    add(&mut p, format!("{spp}.color"), format!("색을 풀 수 없다: {}", sp2.color.as_deref().unwrap_or("")));
+                }
+                if sp2.weight.is_some_and(|w| !(100..=900).contains(&w)) {
+                    add(&mut p, format!("{spp}.weight"), "100~900".into());
+                }
             }
             let st = e.style.clone().unwrap_or_default();
             if let Some(c) = &st.color {

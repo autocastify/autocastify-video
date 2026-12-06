@@ -8,6 +8,7 @@ mod media;
 mod ops;
 mod render;
 mod resolve;
+mod rich;
 mod scout;
 mod server;
 mod settings;

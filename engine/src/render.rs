@@ -1,6 +1,7 @@
 //! 합성기 — 프레임 하나를 RGBA로 그린다(CPU 뒷단). 같은 문서·소재면 같은 프레임.
 use crate::doc::*;
 use crate::media::{self, Decoder};
+use crate::rich::{char_attrs, counted, find_number, SpanRule};
 use ab_glyph::{Font, FontArc, FontVec, OutlineCurve, VariableFont};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -106,35 +107,55 @@ fn advance(font: &FontArc, ch: char, size: f32) -> f32 {
     font.h_advance_unscaled(font.glyph_id(ch)) * size / font.units_per_em().unwrap_or(1000.0)
 }
 
-/// 박스 너비에 맞춰 줄바꿈(공백 우선, 긴 낱말은 글자 단위).
-fn wrap(font: &FontArc, text: &str, size: f32, width: f32) -> Vec<String> {
-    let mut lines = vec![];
-    for para in text.split('\n') {
-        let mut cur = String::new();
+/// 박스 너비에 맞춰 줄바꿈(공백 우선, 긴 낱말은 글자 단위). 글자 번호(`chars` 안 위치)의 줄 묶음을 돌려준다 —
+/// 글자마다 굵기가 달라도(`adv(k)`가 k번째 글자의 폭) 같은 번호로 모양을 따라간다. 줄 끝에서 꺾인 공백은 빠진다.
+fn wrap(chars: &[char], adv: &dyn Fn(usize) -> f32, width: f32) -> Vec<Vec<usize>> {
+    let mut paras: Vec<Vec<usize>> = vec![vec![]];
+    for (k, c) in chars.iter().enumerate() {
+        if *c == '\n' {
+            paras.push(vec![]);
+        } else {
+            paras.last_mut().unwrap().push(k);
+        }
+    }
+    let mut lines: Vec<Vec<usize>> = vec![];
+    for para in paras {
+        // 낱말(공백으로 나눈 것)과 그 앞 공백의 번호
+        let mut words: Vec<(Option<usize>, Vec<usize>)> = vec![(None, vec![])];
+        for k in para {
+            if chars[k] == ' ' {
+                words.push((Some(k), vec![]));
+            } else {
+                words.last_mut().unwrap().1.push(k);
+            }
+        }
+        let mut cur: Vec<usize> = vec![];
         let mut cw = 0.0;
-        for word in para.split(' ') {
-            let ww: f32 = word.chars().map(|c| advance(font, c, size)).sum();
-            let sp = if cur.is_empty() { 0.0 } else { advance(font, ' ', size) };
+        for (space, word) in words {
+            let ww: f32 = word.iter().map(|k| adv(*k)).sum();
+            let sp = if cur.is_empty() { 0.0 } else { space.map_or(0.0, adv) };
             if !cur.is_empty() && cw + sp + ww > width {
                 lines.push(std::mem::take(&mut cur));
                 cw = 0.0;
             }
             if ww > width {
-                for c in word.chars() {
-                    let a = advance(font, c, size);
+                for k in word {
+                    let a = adv(k);
                     if cw + a > width && !cur.is_empty() {
                         lines.push(std::mem::take(&mut cur));
                         cw = 0.0;
                     }
-                    cur.push(c);
+                    cur.push(k);
                     cw += a;
                 }
             } else {
                 if !cur.is_empty() {
-                    cur.push(' ');
+                    if let Some(si) = space {
+                        cur.push(si);
+                    }
                     cw += sp;
                 }
-                cur.push_str(word);
+                cur.extend(word);
                 cw += ww;
             }
         }
@@ -274,6 +295,8 @@ struct G {
     y: f32,
     e: f32,
     adv: f32,
+    /// `spans`가 정한 글자색(없으면 `style.color`).
+    color: Option<String>,
 }
 
 struct TextLayout<'a> {
@@ -315,7 +338,11 @@ impl Renderer {
         for sc in &doc.scenes {
             for e in sc.elements.iter().filter(|e| e.kind == "text") {
                 if let Some(st) = &e.style {
-                    used.insert((st.font.clone().unwrap_or_else(|| "display".into()), st.weight.unwrap_or(400)));
+                    let fk = st.font.clone().unwrap_or_else(|| "display".into());
+                    used.insert((fk.clone(), st.weight.unwrap_or(400)));
+                    for w in e.spans.iter().filter_map(|sp| sp.weight) {
+                        used.insert((fk.clone(), w));
+                    }
                 }
             }
         }
@@ -374,6 +401,10 @@ impl Renderer {
         let mut pm = Pixmap::new(w, h).unwrap();
         let bgc = scene.background.as_ref().and_then(|b| b.color.as_ref()).map(|c| color(&self.doc, c, 1.0)).unwrap_or(Color::BLACK);
         pm.fill(bgc);
+        if let Some(am) = scene.background.as_ref().and_then(|b| b.ambient.as_ref()) {
+            let before: u32 = self.doc.scenes[..si].iter().map(|x| self.doc.scene_frames(x)).sum();
+            self.draw_ambient(&mut pm, am, (before + n) as f64 / fps);
+        }
         if let (Some(buf), Some(bgd)) = (bg, scene.background.as_ref()) {
             if let Some(clip) = &bgd.clip {
                 let src = PixmapRef::from_bytes(buf, w, h).unwrap();
@@ -490,6 +521,7 @@ impl Renderer {
         match e.kind.as_str() {
             "shape" => self.draw_shape(pm, e, t, from, full),
             "image" => self.draw_image(pm, e, t, from, full),
+            "chart" => self.draw_chart(pm, e, t, from, full),
             _ => self.draw_text(pm, e, t, from, full),
         }
     }
@@ -533,7 +565,12 @@ impl Renderer {
             }
             return;
         }
-        let Some(path) = rrect_path(b.x, b.y, b.w, b.h, if sh.kind == "rrect" { sh.radius.unwrap_or(16.0) } else { 0.0 }) else { return };
+        let path = if sh.kind == "ellipse" {
+            Rect::from_xywh(b.x, b.y, b.w, b.h).and_then(PathBuilder::from_oval)
+        } else {
+            rrect_path(b.x, b.y, b.w, b.h, if sh.kind == "rrect" { sh.radius.unwrap_or(16.0) } else { 0.0 })
+        };
+        let Some(path) = path else { return };
         if let Some(shd) = &st.shadow {
             // 그림자: 모양의 실루엣을 번짐 여백을 둔 레이어에 그려 흐린 뒤 (dx, dy)만큼 옮겨 합성한다.
             let blur = shd.blur.unwrap_or(0.0).max(0.0);
@@ -589,6 +626,158 @@ impl Renderer {
         }
     }
 
+    /// 은은한 배경 움직임 — 각도가 천천히 흔들리는 그라데이션 위로 빛무리 둘이 떠다닌다. `t`는 영상 전체 시각.
+    fn draw_ambient(&self, pm: &mut Pixmap, am: &Ambient, t: f64) {
+        let tau = std::f64::consts::TAU;
+        let (fw, fh) = (pm.width() as f32, pm.height() as f32);
+        let period = am.period.unwrap_or(10.0).max(0.1);
+        let ang = (am.angle.unwrap_or(90.0) + am.swing.unwrap_or(20.0) * (t / period * tau).sin() as f32).to_radians();
+        let (ux, uy) = (ang.cos(), ang.sin());
+        let half = (fw * ux.abs() + fh * uy.abs()) / 2.0;
+        let (cx, cy) = (fw / 2.0, fh / 2.0);
+        let full = Rect::from_xywh(0.0, 0.0, fw, fh).unwrap();
+        let stops = vec![GradientStop::new(0.0, color(&self.doc, &am.from, 1.0)), GradientStop::new(1.0, color(&self.doc, &am.to, 1.0))];
+        if let Some(sd) = LinearGradient::new(Point::from_xy(cx - ux * half, cy - uy * half), Point::from_xy(cx + ux * half, cy + uy * half), stops, SpreadMode::Pad, Transform::identity()) {
+            let mut p = Paint::default();
+            p.shader = sd;
+            pm.fill_rect(full, &p, Transform::identity(), None);
+        }
+        if let Some(g) = &am.glow {
+            let op = am.glow_opacity.unwrap_or(0.18).clamp(0.0, 1.0);
+            for k in 0..2 {
+                let kf = k as f64;
+                let gx = fw as f64 * (0.5 + 0.32 * (t / (period * 1.3) * tau + kf * std::f64::consts::PI).sin());
+                let gy = fh as f64 * (0.5 + 0.28 * (t / (period * 1.7) * tau + kf * 2.1).cos());
+                let c = Point::from_xy(gx as f32, gy as f32);
+                let stops = vec![GradientStop::new(0.0, color(&self.doc, g, op)), GradientStop::new(1.0, color(&self.doc, g, 0.0))];
+                if let Some(sd) = tiny_skia::RadialGradient::new(c, c, fw.max(fh) * 0.65, stops, SpreadMode::Pad, Transform::identity()) {
+                    let mut p = Paint::default();
+                    p.shader = sd;
+                    pm.fill_rect(full, &p, Transform::identity(), None);
+                }
+            }
+        }
+    }
+
+    /// 그래프 — 선(`line`)은 왼쪽부터 길이를 따라 그려지고, 막대(`bar`)는 바닥에서 차례로 자란다.
+    fn draw_chart(&self, pm: &mut Pixmap, e: &Element, t: f64, from: f64, full: bool) {
+        let Some(ch) = &e.chart else { return };
+        if ch.values.is_empty() {
+            return;
+        }
+        let st = e.style.clone().unwrap_or_default();
+        let (ma, dx, dy, sc) = Self::box_motion(e, t, from, full);
+        let alpha = ma * st.opacity.unwrap_or(1.0);
+        if alpha <= 0.0 {
+            return;
+        }
+        let b = &e.bx;
+        let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+        let tr = Transform::from_translate(-cx, -cy).post_scale(sc, sc).post_translate(cx + dx, cy + dy);
+        let secs = ch.seconds.unwrap_or(0.8);
+        let raw = if secs <= 0.0 { 1.0 } else { ((t - from - ch.delay.unwrap_or(0.0)) / secs).clamp(0.0, 1.0) as f32 };
+        let bar = ch.kind == "bar";
+        let vmin = ch.values.iter().cloned().fold(f64::MAX, f64::min);
+        let vmax = ch.values.iter().cloned().fold(f64::MIN, f64::max);
+        let lo = ch.min.unwrap_or(if bar { vmin.min(0.0) } else { vmin });
+        let mut hi = ch.max.unwrap_or(if bar { vmax.max(0.0) } else { vmax });
+        if hi - lo < 1e-12 {
+            hi = lo + 1.0;
+        }
+        let n = ch.values.len();
+        let main = ch.color.as_deref().unwrap_or("#ffffff");
+        if bar {
+            let y_of = |v: f64| b.y + b.h - ((v.clamp(lo, hi) - lo) / (hi - lo)) as f32 * b.h;
+            let base = y_of(0.0f64.clamp(lo, hi));
+            let slot = b.w / n as f32;
+            let gap = ch.gap.unwrap_or(0.3).clamp(0.0, 0.9);
+            let bw = slot * (1.0 - gap);
+            for (i, v) in ch.values.iter().enumerate() {
+                let p = ease_out(raw * 1.6 - i as f32 / n as f32 * 0.6);
+                let tip = base + (y_of(*v) - base) * p;
+                let (top, h) = (tip.min(base), (tip - base).abs());
+                if h < 0.5 {
+                    continue;
+                }
+                let x = b.x + slot * i as f32 + (slot - bw) / 2.0;
+                let Some(path) = rrect_path(x, top, bw, h, ch.radius.unwrap_or(0.0)) else { continue };
+                let mut pt = Paint::default();
+                pt.anti_alias = true;
+                pt.set_color(color(&self.doc, ch.colors.get(i).map(|c| c.as_str()).unwrap_or(main), alpha));
+                pm.fill_path(&path, &pt, FillRule::Winding, tr, None);
+            }
+            return;
+        }
+        if raw <= 0.0 {
+            return;
+        }
+        let lw = ch.width.unwrap_or(6.0).max(0.5);
+        let pad = lw * 1.3;
+        let (ix0, ix1, iy0, iy1) = (b.x + pad, b.x + b.w - pad, b.y + pad, b.y + b.h - pad);
+        let pts: Vec<(f32, f32)> = ch
+            .values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let x = if n == 1 { (ix0 + ix1) / 2.0 } else { ix0 + (ix1 - ix0) * i as f32 / (n - 1) as f32 };
+                (x, iy1 - ((v.clamp(lo, hi) - lo) / (hi - lo)) as f32 * (iy1 - iy0))
+            })
+            .collect();
+        // 길이를 따라 raw만큼 그린 앞부분
+        let total: f32 = pts.windows(2).map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt()).sum();
+        let mut left = ease_out(raw) * total;
+        let mut vis = vec![pts[0]];
+        for w in pts.windows(2) {
+            let l = ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt();
+            if left >= l {
+                vis.push(w[1]);
+                left -= l;
+            } else {
+                let f = if l > 0.0 { left / l } else { 0.0 };
+                vis.push((w[0].0 + (w[1].0 - w[0].0) * f, w[0].1 + (w[1].1 - w[0].1) * f));
+                break;
+            }
+        }
+        if vis.len() >= 2 {
+            if let Some(fc) = &ch.fill {
+                let mut pb = PathBuilder::new();
+                pb.move_to(vis[0].0, b.y + b.h);
+                for q in &vis {
+                    pb.line_to(q.0, q.1);
+                }
+                pb.line_to(vis[vis.len() - 1].0, b.y + b.h);
+                pb.close();
+                let stops = vec![GradientStop::new(0.0, color(&self.doc, fc, alpha)), GradientStop::new(1.0, color(&self.doc, fc, 0.0))];
+                if let (Some(path), Some(sd)) = (pb.finish(), LinearGradient::new(Point::from_xy(0.0, b.y), Point::from_xy(0.0, b.y + b.h), stops, SpreadMode::Pad, Transform::identity())) {
+                    let mut pt = Paint::default();
+                    pt.shader = sd;
+                    pt.anti_alias = true;
+                    pm.fill_path(&path, &pt, FillRule::Winding, tr, None);
+                }
+            }
+            let mut pb = PathBuilder::new();
+            pb.move_to(vis[0].0, vis[0].1);
+            for q in &vis[1..] {
+                pb.line_to(q.0, q.1);
+            }
+            if let Some(path) = pb.finish() {
+                let mut pt = Paint::default();
+                pt.anti_alias = true;
+                pt.set_color(color(&self.doc, main, alpha));
+                pm.stroke_path(&path, &pt, &SkStroke { width: lw, line_cap: tiny_skia::LineCap::Round, line_join: LineJoin::Round, ..Default::default() }, tr, None);
+            }
+        }
+        if ch.dot.unwrap_or(true) {
+            let q = vis[vis.len() - 1];
+            if let Some(path) = Rect::from_xywh(q.0 - lw * 1.1, q.1 - lw * 1.1, lw * 2.2, lw * 2.2).and_then(PathBuilder::from_oval) {
+                let mut pt = Paint::default();
+                pt.anti_alias = true;
+                pt.set_color(color(&self.doc, main, alpha));
+                pm.fill_path(&path, &pt, FillRule::Winding, tr, None);
+            }
+        }
+    }
+
     fn draw_image(&self, pm: &mut Pixmap, e: &Element, t: f64, from: f64, full: bool) {
         let Some(img) = e.source.as_ref().and_then(|k| self.images.get(k)) else { return };
         let st = e.style.clone().unwrap_or_default();
@@ -620,10 +809,20 @@ impl Renderer {
     /// 글자 요소의 글리프 배치(줄바꿈·정렬·글자별 모션 진행도). 그리기와 요소 위치 계산이 같은 배치를 쓴다.
     fn text_layout(&self, e: &Element, t: f64, from: f64, full: bool) -> TextLayout<'_> {
         let st = e.style.clone().unwrap_or_default();
-        let font = &self.fonts[&(st.font.clone().unwrap_or_else(|| "display".into()), st.weight.unwrap_or(400))];
+        let fname = st.font.clone().unwrap_or_else(|| "display".into());
+        let bw = st.weight.unwrap_or(400);
+        let font = &self.fonts[&(fname.clone(), bw)];
         let size = st.size.unwrap_or(64.0);
-        let text = e.value.clone().unwrap_or_default();
-        let lines = wrap(font, &text, size, e.bx.w);
+        let mut chars: Vec<char> = e.value.clone().unwrap_or_default().chars().collect();
+        let rules: Vec<SpanRule> = e.spans.iter().map(|sp| SpanRule { text: &sp.text, color: sp.color.as_deref(), weight: sp.weight }).collect();
+        let mut attrs = char_attrs(&chars, &rules, bw);
+        if let (Some(c), Some(num)) = (&e.count, find_number(&chars)) {
+            let p = ease_out(((t - from - c.delay.unwrap_or(0.0)) / c.seconds.unwrap_or(1.0).max(1e-3)) as f32);
+            (chars, attrs) = counted(&chars, &attrs, &num, c.from.unwrap_or(0.0), p);
+        }
+        let fnt = |k: usize| self.fonts.get(&(fname.clone(), attrs[k].weight)).unwrap_or(font);
+        let adv_of = |k: usize| advance(fnt(k), chars[k], size);
+        let lines = wrap(&chars, &adv_of, e.bx.w);
         let lh = size * st.line_height.unwrap_or(1.25);
         let upm = font.units_per_em().unwrap_or(1000.0);
         let ascent = font.ascent_unscaled() * size / upm;
@@ -631,21 +830,22 @@ impl Renderer {
         let mut gl: Vec<G> = vec![];
         let mut idx = 0usize;
         for (li, line) in lines.iter().enumerate() {
-            let lw: f32 = line.chars().map(|c| advance(font, c, size)).sum();
+            let lw: f32 = line.iter().map(|k| adv_of(*k)).sum();
             let mut x = match st.align.as_deref() {
                 Some("center") => e.bx.x + (e.bx.w - lw) / 2.0,
                 Some("right") => e.bx.x + e.bx.w - lw,
                 _ => e.bx.x,
             };
             let y = e.bx.y + ascent + li as f32 * lh;
-            for ch in line.chars() {
-                let a = advance(font, ch, size);
+            for &k in line {
+                let ch = chars[k];
+                let a = adv_of(k);
                 let (delay, dur, per_char) = e.motion.as_ref().map_or((0.0, 0.0, false), |m| (m.delay.unwrap_or(0.0), m.duration.unwrap_or(0.5), m.stagger.as_deref() == Some("char")));
                 let d = delay + if per_char { idx as f64 * 0.04 } else { 0.0 };
                 let prog = if e.motion.is_none() || full { 1.0 } else { ease_out(((t - from - d) / dur.max(1e-3)) as f32) };
                 if !ch.is_whitespace() {
-                    if let Some(path) = glyph_path(font, ch, size) {
-                        gl.push(G { path, cx: a / 2.0, cy: -size * 0.35, x, y, e: prog, adv: a });
+                    if let Some(path) = glyph_path(fnt(k), ch, size) {
+                        gl.push(G { path, cx: a / 2.0, cy: -size * 0.35, x, y, e: prog, adv: a, color: attrs[k].color.clone() });
                     }
                 }
                 x += a;
@@ -761,7 +961,7 @@ impl Renderer {
                 }
             }
             let mut p = Paint::default();
-            p.set_color(color(&self.doc, st.color.as_deref().unwrap_or("#ffffff"), g.e * opacity));
+            p.set_color(color(&self.doc, g.color.as_deref().or(st.color.as_deref()).unwrap_or("#ffffff"), g.e * opacity));
             p.anti_alias = true;
             pm.fill_path(&g.path, &p, FillRule::Winding, tr, None);
         }
