@@ -1,0 +1,154 @@
+//! 렌더 전 의미 검증 — 문제를 모아 한 번에 돌려준다.
+use crate::doc::*;
+use crate::media;
+use ab_glyph::{Font, FontRef};
+use std::collections::HashSet;
+use std::path::Path;
+
+pub struct Problem {
+    pub path: String,
+    pub message: String,
+}
+
+fn add(v: &mut Vec<Problem>, path: String, message: String) {
+    v.push(Problem { path, message });
+}
+
+/// base: 문서 안 상대 경로를 푸는 기준 폴더.
+pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
+    let mut p = Vec::new();
+    if doc.version != 1 {
+        add(&mut p, "version".into(), format!("지원하는 버전은 1이다(받은 값 {})", doc.version));
+    }
+    if doc.fps == 0 || doc.fps > 120 {
+        add(&mut p, "fps".into(), "fps는 1~120".into());
+    }
+    if doc.width == 0 || doc.height == 0 || doc.width % 2 != 0 || doc.height % 2 != 0 {
+        add(&mut p, "width/height".into(), "해상도는 짝수 양의 정수(yuv420p)".into());
+    }
+    if doc.scenes.is_empty() {
+        add(&mut p, "scenes".into(), "장면이 하나 이상 필요하다".into());
+    }
+    // 서체 로드 + 글리프 검사
+    let mut fonts: std::collections::HashMap<String, Vec<u8>> = Default::default();
+    for (k, f) in &doc.theme.font {
+        match std::fs::read(base.join(f)) {
+            Ok(b) if FontRef::try_from_slice(&b).is_ok() => {
+                fonts.insert(k.clone(), b);
+            }
+            Ok(_) => add(&mut p, format!("theme.font.{k}"), format!("서체를 읽을 수 없다: {f}")),
+            Err(_) => add(&mut p, format!("theme.font.{k}"), format!("서체 파일이 없다: {f}")),
+        }
+    }
+    let mut durations: std::collections::HashMap<String, f64> = Default::default();
+    for (k, s) in &doc.sources {
+        let full = base.join(&s.path);
+        if !full.exists() {
+            add(&mut p, format!("sources.{k}.path"), format!("소재 파일이 없다: {}", s.path));
+        } else if s.kind == "video" {
+            match media::probe_duration(&full.to_string_lossy()) {
+                Ok(d) => {
+                    durations.insert(k.clone(), d);
+                }
+                Err(e) => add(&mut p, format!("sources.{k}"), format!("소재를 읽을 수 없다: {e}")),
+            }
+        }
+    }
+    let mut ids = HashSet::new();
+    for (si, s) in doc.scenes.iter().enumerate() {
+        let sp = format!("scenes[{si}]");
+        if !ids.insert(s.id.clone()) {
+            add(&mut p, format!("{sp}.id"), format!("장면 id가 겹친다: {}", s.id));
+        }
+        if s.seconds <= 0.0 {
+            add(&mut p, format!("{sp}.seconds"), "0보다 커야 한다".into());
+        }
+        if let Some(t) = &s.transition {
+            if !["cut", "fade", "flash"].contains(&t.kind.as_str()) {
+                add(&mut p, format!("{sp}.transition.kind"), format!("cut|fade|flash만 가능: {}", t.kind));
+            }
+            if t.seconds.unwrap_or(0.0) > s.seconds {
+                add(&mut p, format!("{sp}.transition.seconds"), "장면 길이보다 길 수 없다".into());
+            }
+            if si == 0 && t.kind != "cut" {
+                add(&mut p, format!("{sp}.transition"), "첫 장면에는 전환을 둘 수 없다(앞 장면이 없다)".into());
+            }
+        }
+        if let Some(bg) = &s.background {
+            if let Some(c) = &bg.color {
+                if doc.resolve_color(c).and_then(|x| parse_hex(&x)).is_none() {
+                    add(&mut p, format!("{sp}.background.color"), format!("색을 풀 수 없다: {c}"));
+                }
+            }
+            if let Some(c) = &bg.clip {
+                match doc.sources.get(&c.source) {
+                    None => add(&mut p, format!("{sp}.background.clip.source"), format!("sources에 없다: {}", c.source)),
+                    Some(src) if src.kind != "video" => add(&mut p, format!("{sp}.background.clip.source"), "v1 엔진은 video 소재만 클립으로 쓴다".into()),
+                    Some(_) => {
+                        let speed = c.speed.unwrap_or(1.0);
+                        let out = c.out.unwrap_or(c.in_ + s.seconds * speed);
+                        if out <= c.in_ {
+                            add(&mut p, format!("{sp}.background.clip"), "out은 in보다 커야 한다".into());
+                        }
+                        if let Some(d) = durations.get(&c.source) {
+                            if out > *d + 0.05 {
+                                add(&mut p, format!("{sp}.background.clip.out"), format!("소재 길이({d:.2}초)를 넘는다: {out}"));
+                            }
+                        }
+                        if speed <= 0.0 || speed > 8.0 {
+                            add(&mut p, format!("{sp}.background.clip.speed"), "0 초과 8 이하".into());
+                        }
+                        if let Some(f) = &c.fit {
+                            if f != "cover" && f != "contain" {
+                                add(&mut p, format!("{sp}.background.clip.fit"), "cover|contain".into());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (ei, e) in s.elements.iter().enumerate() {
+            let ep = format!("{sp}.elements[{ei}]");
+            if e.kind != "text" {
+                add(&mut p, format!("{ep}.kind"), format!("v1 엔진은 text만 그린다(shape·image는 아직 미지원): {}", e.kind));
+                continue;
+            }
+            let b = &e.bx;
+            if b.x < 0.0 || b.y < 0.0 || b.x + b.w > doc.width as f32 || b.y + b.h > doc.height as f32 {
+                add(&mut p, format!("{ep}.box"), "박스가 화면 밖이다".into());
+            }
+            let st = e.style.clone().unwrap_or_default();
+            if let Some(c) = &st.color {
+                if doc.resolve_color(c).and_then(|x| parse_hex(&x)).is_none() {
+                    add(&mut p, format!("{ep}.style.color"), format!("색을 풀 수 없다: {c}"));
+                }
+            }
+            let fk = st.font.clone().unwrap_or_else(|| "display".into());
+            match (e.value.as_ref(), fonts.get(&fk)) {
+                (None, _) => add(&mut p, format!("{ep}.value"), "text 요소에는 value가 필요하다".into()),
+                (_, None) => add(&mut p, format!("{ep}.style.font"), format!("theme.font에 없다: {fk}")),
+                (Some(v), Some(bytes)) => {
+                    let f = FontRef::try_from_slice(bytes).unwrap();
+                    let miss: String = v.chars().filter(|c| !c.is_whitespace() && f.glyph_id(*c).0 == 0).collect();
+                    if !miss.is_empty() {
+                        add(&mut p, format!("{ep}.value"), format!("서체에 글리프가 없다: {miss}"));
+                    }
+                }
+            }
+            if let Some(m) = &e.motion {
+                if !["fade-up", "scale-in", "slide-left", "slide-right", "fade"].contains(&m.preset.as_str()) {
+                    add(&mut p, format!("{ep}.motion.preset"), format!("모르는 프리셋: {}", m.preset));
+                }
+            }
+        }
+        for (xi, ef) in s.effects.iter().enumerate() {
+            if !["shake", "flash"].contains(&ef.kind.as_str()) {
+                add(&mut p, format!("{sp}.effects[{xi}].kind"), format!("shake|flash만 가능: {}", ef.kind));
+            }
+            if ef.at_seconds > s.seconds {
+                add(&mut p, format!("{sp}.effects[{xi}].atSeconds"), "장면 길이를 넘는다".into());
+            }
+        }
+    }
+    p
+}

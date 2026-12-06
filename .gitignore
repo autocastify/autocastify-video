@@ -1,2 +1,4 @@
 target/
 spike/out/
+testdata/out/
+testdata/*.mp4
