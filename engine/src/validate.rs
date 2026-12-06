@@ -32,7 +32,7 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
     // 서체 로드 + 글리프 검사
     let mut fonts: std::collections::HashMap<String, Vec<u8>> = Default::default();
     for (k, f) in &doc.theme.font {
-        match std::fs::read(base.join(f)) {
+        match media::read_font(&base.join(f)) {
             Ok(b) if FontRef::try_from_slice(&b).is_ok() => {
                 fonts.insert(k.clone(), b);
             }
@@ -42,7 +42,13 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
     }
     let mut durations: std::collections::HashMap<String, f64> = Default::default();
     for (k, s) in &doc.sources {
-        let full = base.join(&s.path);
+        let full = match media::resolve_source(&s.path, base) {
+            Ok(f) => f,
+            Err(e) => {
+                add(&mut p, format!("sources.{k}.path"), format!("소재를 가져오지 못했다: {e}"));
+                continue;
+            }
+        };
         if !full.exists() {
             add(&mut p, format!("sources.{k}.path"), format!("소재 파일이 없다: {}", s.path));
         } else if s.kind == "video" {

@@ -2,3 +2,12 @@ target/
 spike/out/
 testdata/out/
 testdata/*.mp4
+trial/out/
+trial/trailer.json
+trial/remotion/node_modules
+trial/remotion/public/fonts/*.woff2
+trial/remotion/clip.ts
+trial/frames/engine-*.png
+trial/frames/remotion-*.png
+trial/remotion/.remotion/
+trial/remotion/.cache/

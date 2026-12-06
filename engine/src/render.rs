@@ -1,7 +1,7 @@
 //! 합성기 — 프레임 하나를 RGBA로 그린다(CPU 뒷단). 같은 문서·소재면 같은 프레임.
 use crate::doc::*;
 use crate::media::{self, Decoder};
-use ab_glyph::{Font, FontArc, OutlineCurve};
+use ab_glyph::{Font, FontArc, FontVec, OutlineCurve, VariableFont};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::io::Write;
@@ -12,7 +12,8 @@ use tiny_skia::Stroke as SkStroke;
 pub struct Renderer {
     pub doc: VideoDoc,
     base: PathBuf,
-    fonts: HashMap<String, FontArc>,
+    /// (서체 이름, 굵기) → 서체. 가변 서체는 문서가 쓰는 굵기마다 한 벌씩 만든다.
+    fonts: HashMap<(String, u32), FontArc>,
 }
 
 fn ease_out(p: f32) -> f32 {
@@ -138,9 +139,22 @@ fn box_blur(px: &mut [u8], w: usize, h: usize, r: usize) {
 impl Renderer {
     pub fn new(doc: VideoDoc, base: &std::path::Path) -> Result<Renderer> {
         let mut fonts = HashMap::new();
+        let mut used: std::collections::BTreeSet<(String, u32)> = Default::default();
+        for sc in &doc.scenes {
+            for e in &sc.elements {
+                if let Some(st) = &e.style {
+                    used.insert((st.font.clone().unwrap_or_else(|| "display".into()), st.weight.unwrap_or(400)));
+                }
+            }
+        }
         for (k, f) in &doc.theme.font {
-            let bytes = std::fs::read(base.join(f)).with_context(|| format!("서체 {f}"))?;
-            fonts.insert(k.clone(), FontArc::try_from_vec(bytes).context("서체 해석")?);
+            let bytes = crate::media::read_font(&base.join(f)).with_context(|| format!("서체 {f}"))?;
+            for (_, w) in used.iter().filter(|(uk, _)| uk == k) {
+                let mut font = FontVec::try_from_vec(bytes.clone()).context("서체 해석")?;
+                // 가변 서체(wght 축)면 굵기를 맞춘다. 고정 굵기 서체면 무시된다.
+                let _ = font.set_variation(b"wght", *w as f32);
+                fonts.insert((k.clone(), *w), FontArc::new(font));
+            }
         }
         Ok(Renderer { doc, base: base.to_path_buf(), fonts })
     }
@@ -150,7 +164,7 @@ impl Renderer {
         let src = &self.doc.sources[&c.source];
         let f = c.focus.as_ref().map(|f| (f.x, f.y)).unwrap_or((0.5, 0.5));
         let start = c.in_ + start_frame as f64 * speed / self.doc.fps as f64;
-        Decoder::open(&self.base.join(&src.path).to_string_lossy(), start, speed, self.doc.fps, self.doc.width, self.doc.height, c.fit.as_deref() != Some("contain"), f)
+        Decoder::open(&crate::media::resolve_source(&src.path, &self.base)?.to_string_lossy(), start, speed, self.doc.fps, self.doc.width, self.doc.height, c.fit.as_deref() != Some("contain"), f)
     }
 
     /// 장면의 n번째 프레임(전환 적용 전). bg는 디코드된 배경 RGBA(없으면 단색).
@@ -217,7 +231,7 @@ impl Renderer {
 
     fn draw_element(&self, pm: &mut Pixmap, e: &Element, t: f64) {
         let st = e.style.clone().unwrap_or_default();
-        let font = &self.fonts[st.font.as_deref().unwrap_or("display")];
+        let font = &self.fonts[&(st.font.clone().unwrap_or_else(|| "display".into()), st.weight.unwrap_or(400))];
         let size = st.size.unwrap_or(64.0);
         let from = e.visible.as_ref().and_then(|v| v.from_seconds).unwrap_or(0.0);
         if t < from {

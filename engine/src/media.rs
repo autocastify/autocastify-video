@@ -97,3 +97,39 @@ pub fn inspect(path: &str) -> Result<serde_json::Value> {
     }
     Ok(serde_json::from_slice(&out.stdout)?)
 }
+
+/// 서체 파일을 읽는다. woff2면 ttf로 풀어 준다(Remotion 쪽과 같은 서체 파일을 그대로 쓰려고).
+pub fn read_font(path: &std::path::Path) -> Result<Vec<u8>> {
+    let b = std::fs::read(path)?;
+    if woff2_patched::decode::is_woff2(&b) {
+        let mut s: &[u8] = &b;
+        return woff2_patched::decode::convert_woff2_to_ttf(&mut s).map_err(|e| anyhow::anyhow!("woff2 해석 실패: {e:?}"));
+    }
+    Ok(b)
+}
+
+/// 소재 경로를 실제 파일로 바꾼다. http(s) 주소면 `~/.cache/video-engine/`에 한 번 받아 두고(ffmpeg 스트림 복사) 그 파일을 쓴다.
+pub fn resolve_source(path: &str, base: &std::path::Path) -> Result<std::path::PathBuf> {
+    if !(path.starts_with("http://") || path.starts_with("https://")) {
+        return Ok(base.join(path));
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut h);
+    let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".cache/video-engine");
+    std::fs::create_dir_all(&dir)?;
+    let file = dir.join(format!("{:016x}.mp4", h.finish()));
+    if !file.exists() {
+        let tmp = dir.join(format!("{:016x}.part.mp4", h.finish()));
+        let st = Command::new("ffmpeg")
+            .args(["-y", "-v", "error", "-i", path, "-c", "copy", &tmp.to_string_lossy()])
+            .stdin(Stdio::null())
+            .status()
+            .context("ffmpeg 내려받기 실행 실패")?;
+        if !st.success() {
+            bail!("소재를 내려받지 못했다: {path}");
+        }
+        std::fs::rename(&tmp, &file)?;
+    }
+    Ok(file)
+}
