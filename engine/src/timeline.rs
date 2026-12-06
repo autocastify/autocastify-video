@@ -47,7 +47,7 @@ pub fn timeline(doc: &VideoDoc, beats: &BeatReport) -> Value {
         scene_items.push(json!({
             "id": s.id, "kind": "scene", "start": r3(start), "end": r3(end),
             "transition": s.transition.as_ref().map(|t| json!({"kind": t.kind, "seconds": t.seconds})),
-            "clip": clip.map(|c| json!({"source": c.source, "in": r3(c.in_), "out": c.out.map(r3), "speed": c.speed.unwrap_or(1.0)})),
+            "clip": clip.map(|c| json!({"source": c.source, "in": r3(c.in_), "out": c.out.map(r3), "speed": c.speed.unwrap_or(1.0), "speeds": c.speeds.iter().map(|k| json!({"from": k.from, "speed": k.speed})).collect::<Vec<_>>()})),
             "untilBeat": s.until_beat,
         }));
         for (ei, e) in s.elements.iter().enumerate() {

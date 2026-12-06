@@ -143,6 +143,15 @@ fn wrap(font: &FontArc, text: &str, size: f32, width: f32) -> Vec<String> {
     lines
 }
 
+/// 가장자리 부드러움 알파: 진행 앞선 `front`(정규화 좌표 u가 이보다 작으면 열림), 띠 폭 `soft`. soft<=0이면 직선.
+fn soft_alpha(u: f32, front: f32, soft: f32) -> f32 {
+    if soft <= 0.0 {
+        return if u <= front { 1.0 } else { 0.0 };
+    }
+    let t = ((front - u) / soft).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 fn box_blur(px: &mut [u8], w: usize, h: usize, r: usize) {
     if r == 0 {
         return;
@@ -172,6 +181,88 @@ fn box_blur(px: &mut [u8], w: usize, h: usize, r: usize) {
                 }
             }
         }
+    }
+}
+
+/// 클립의 한 재생 구간 — 장면 프레임 `[start, end)`가 소재 `src`초부터 `speed`배로 흐른다(`speed == 0`이면 `src`의 한 프레임에 멈춘다).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Seg {
+    pub start: u32,
+    pub end: u32,
+    pub src: f64,
+    pub speed: f64,
+}
+
+/// `clip.speed`·`clip.speeds`를 프레임 단위 재생 구간으로 푼다. `speeds`가 없으면 구간 하나(고정 속도).
+pub fn clip_segments(c: &Clip, fps: u32, nf: u32) -> Vec<Seg> {
+    let base = c.speed.unwrap_or(1.0);
+    let mut steps: Vec<(u32, f64)> = c.speeds.iter().map(|s| (((s.from * fps as f64).round() as u32).min(nf), s.speed)).collect();
+    steps.sort_by_key(|x| x.0);
+    let mut cuts: Vec<(u32, f64)> = vec![(0, base)];
+    for (f, sp) in steps {
+        if f == cuts.last().unwrap().0 {
+            cuts.pop();
+        }
+        cuts.push((f, sp));
+    }
+    let mut segs = Vec::new();
+    let mut src = c.in_;
+    for (i, (f, sp)) in cuts.iter().enumerate() {
+        let end = cuts.get(i + 1).map_or(nf, |x| x.0);
+        if end <= *f {
+            continue;
+        }
+        segs.push(Seg { start: *f, end, src, speed: *sp });
+        src += (end - f) as f64 * sp / fps as f64;
+    }
+    if segs.is_empty() {
+        segs.push(Seg { start: 0, end: nf.max(1), src: c.in_, speed: base });
+    }
+    segs
+}
+
+/// 구간마다 디코더를 열어 프레임을 순서대로 낸다. 정지 구간은 한 프레임만 디코드해 붙든다.
+struct ClipPlayer {
+    path: String,
+    fps: u32,
+    w: u32,
+    h: u32,
+    cover: bool,
+    focus: (f32, f32),
+    segs: Vec<Seg>,
+    pos: u32,
+    idx: usize,
+    dec: Option<Decoder>,
+    frozen: Option<Vec<u8>>,
+    last: Vec<u8>,
+}
+
+impl ClipPlayer {
+    /// 장면의 `pos`번째 프레임을 내고 다음으로 넘어간다.
+    fn next(&mut self) -> Result<Vec<u8>> {
+        while self.idx + 1 < self.segs.len() && self.pos >= self.segs[self.idx].end {
+            self.idx += 1;
+            self.dec = None;
+            self.frozen = None;
+        }
+        let seg = self.segs[self.idx];
+        let off = self.pos.saturating_sub(seg.start) as f64;
+        let frame = if seg.speed == 0.0 {
+            if self.frozen.is_none() {
+                let mut d = Decoder::open(&self.path, seg.src, 1.0, self.fps, self.w, self.h, self.cover, self.focus)?;
+                self.frozen = Some(d.next().to_vec());
+            }
+            self.frozen.clone().unwrap()
+        } else {
+            if self.dec.is_none() {
+                let start = seg.src + off * seg.speed / self.fps as f64;
+                self.dec = Some(Decoder::open(&self.path, start, seg.speed, self.fps, self.w, self.h, self.cover, self.focus)?);
+            }
+            self.dec.as_mut().unwrap().next().to_vec()
+        };
+        self.pos += 1;
+        self.last = frame.clone();
+        Ok(frame)
     }
 }
 
@@ -253,12 +344,24 @@ impl Renderer {
         Ok(Renderer { doc, base: base.to_path_buf(), fonts, images })
     }
 
-    fn clip_decoder(&self, c: &Clip, start_frame: u32) -> Result<Decoder> {
-        let speed = c.speed.unwrap_or(1.0);
+    /// 장면 배경 클립의 재생기 — `start_frame`번째 장면 프레임부터 구간별 속도·정지 프레임대로 프레임을 낸다.
+    fn clip_player(&self, c: &Clip, scene_frames: u32, start_frame: u32) -> Result<ClipPlayer> {
         let src = &self.doc.sources[&c.source];
         let f = c.focus.as_ref().map(|f| (f.x, f.y)).unwrap_or((0.5, 0.5));
-        let start = c.in_ + start_frame as f64 * speed / self.doc.fps as f64;
-        Decoder::open(&crate::media::resolve_source(&src.path, &self.base)?.to_string_lossy(), start, speed, self.doc.fps, self.doc.width, self.doc.height, c.fit.as_deref() != Some("contain"), f)
+        Ok(ClipPlayer {
+            path: crate::media::resolve_source(&src.path, &self.base)?.to_string_lossy().to_string(),
+            fps: self.doc.fps,
+            w: self.doc.width,
+            h: self.doc.height,
+            cover: c.fit.as_deref() != Some("contain"),
+            focus: f,
+            segs: clip_segments(c, self.doc.fps, scene_frames),
+            pos: start_frame,
+            idx: 0,
+            dec: None,
+            frozen: None,
+            last: Vec::new(),
+        })
     }
 
     /// 장면의 n번째 프레임(전환 적용 전). bg는 디코드된 배경 RGBA(없으면 단색).
@@ -350,6 +453,29 @@ impl Renderer {
             let mut layer = Pixmap::new(w, h).unwrap();
             self.draw_body(&mut layer, e, t, from, true);
             let margin = (e.bx.h * 0.5).max(60.0);
+            let soft = m.softness.unwrap_or(0.0).clamp(0.0, 1.0);
+            if soft > 0.0 {
+                // 부드러운 열림: 열리는 길이를 0~1로 보고 열 단위로 알파를 곱한다.
+                let full = e.bx.w + 2.0 * margin;
+                let front = prog * (1.0 + soft);
+                let wu = w as usize;
+                let d = layer.data_mut();
+                for x in 0..wu {
+                    let u = ((x as f32 + 0.5) - (e.bx.x - margin)) / full;
+                    let al = soft_alpha(u, front, soft);
+                    if al >= 1.0 {
+                        continue;
+                    }
+                    for y in 0..h as usize {
+                        let i = (y * wu + x) * 4;
+                        for c in 0..4 {
+                            d[i + c] = (d[i + c] as f32 * al).round() as u8;
+                        }
+                    }
+                }
+                pm.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+                return;
+            }
             let (x0, ww) = (e.bx.x - margin, (e.bx.w + 2.0 * margin) * prog);
             if let (Some(r), Some(mut mask)) = (Rect::from_xywh(x0.max(0.0), 0.0, (ww - (x0.max(0.0) - x0)).max(0.5), h as f32), Mask::new(w, h)) {
                 mask.fill_path(&PathBuilder::from_rect(r), FillRule::Winding, false, Transform::identity());
@@ -408,6 +534,36 @@ impl Renderer {
             return;
         }
         let Some(path) = rrect_path(b.x, b.y, b.w, b.h, if sh.kind == "rrect" { sh.radius.unwrap_or(16.0) } else { 0.0 }) else { return };
+        if let Some(shd) = &st.shadow {
+            // 그림자: 모양의 실루엣을 번짐 여백을 둔 레이어에 그려 흐린 뒤 (dx, dy)만큼 옮겨 합성한다.
+            let blur = shd.blur.unwrap_or(0.0).max(0.0);
+            let sw = st.stroke.as_ref().map_or(0.0, |s| s.width);
+            let m = (blur * 2.0 + sw + 2.0).ceil();
+            let (rw, rh) = (b.w * sc, b.h * sc);
+            let (ox, oy) = ((cx + dx - rw / 2.0 - m).floor(), (cy + dy - rh / 2.0 - m).floor());
+            let (lw, lh) = ((rw + 2.0 * m).ceil() as u32 + 2, (rh + 2.0 * m).ceil() as u32 + 2);
+            if let Some(mut layer) = Pixmap::new(lw, lh) {
+                let mut sp = Paint::default();
+                sp.set_color(color(&self.doc, &shd.color, alpha));
+                sp.anti_alias = true;
+                let ltr = tr.post_translate(-ox, -oy);
+                if sh.kind == "line" {
+                    let mut pb = PathBuilder::new();
+                    pb.move_to(b.x, b.y);
+                    pb.line_to(b.x + b.w, b.y + b.h);
+                    if let Some(lp) = pb.finish() {
+                        layer.stroke_path(&lp, &sp, &SkStroke { width: sw.max(0.5), line_cap: tiny_skia::LineCap::Round, ..Default::default() }, ltr, None);
+                    }
+                } else {
+                    layer.fill_path(&path, &sp, FillRule::Winding, ltr, None);
+                    if sw > 0.0 {
+                        layer.stroke_path(&path, &sp, &SkStroke { width: sw, line_join: LineJoin::Round, ..Default::default() }, ltr, None);
+                    }
+                }
+                box_blur(layer.data_mut(), lw as usize, lh as usize, (blur / 2.0).round() as usize);
+                pm.draw_pixmap((ox + shd.dx.unwrap_or(0.0)).round() as i32, (oy + shd.dy.unwrap_or(0.0)).round() as i32, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            }
+        }
         let mut p = Paint::default();
         p.anti_alias = true;
         if let Some(g) = &sh.gradient {
@@ -544,7 +700,8 @@ impl Renderer {
                 return None;
             }
             let margin = (e.bx.h * 0.5).max(60.0);
-            let right = e.bx.x - margin + (e.bx.w + 2.0 * margin) * prog;
+            let soft = m.softness.unwrap_or(0.0).clamp(0.0, 1.0);
+            let right = e.bx.x - margin + (e.bx.w + 2.0 * margin) * prog * (1.0 + soft);
             let w = right.min(rect.0 + rect.2) - rect.0;
             if w <= 0.0 {
                 return None;
@@ -650,6 +807,30 @@ impl Renderer {
                 let mut res = Pixmap::new(w, h).unwrap();
                 let plain = PixmapPaint::default();
                 match tr.kind.as_str() {
+                    "wipe" if tr.softness.unwrap_or(0.0) > 0.0 => {
+                        // 부드러운 가장자리: 새 장면이 들어오는 축을 0~1로 정규화해 띠 폭만큼 알파가 서서히 올라간다.
+                        let soft = tr.softness.unwrap_or(0.0).clamp(0.0, 1.0);
+                        let front = e * (1.0 + soft);
+                        let (wu, hu) = (w as usize, h as usize);
+                        let (pd, cd) = (pv.data(), out.data());
+                        let mut buf = vec![0u8; pd.len()];
+                        for y in 0..hu {
+                            for x in 0..wu {
+                                let u = match dir {
+                                    "right" => (x as f32 + 0.5) / fw,
+                                    "up" => 1.0 - (y as f32 + 0.5) / fh,
+                                    "down" => (y as f32 + 0.5) / fh,
+                                    _ => 1.0 - (x as f32 + 0.5) / fw,
+                                };
+                                let al = soft_alpha(u, front, soft);
+                                let i = (y * wu + x) * 4;
+                                for c in 0..4 {
+                                    buf[i + c] = (pd[i + c] as f32 * (1.0 - al) + cd[i + c] as f32 * al).round() as u8;
+                                }
+                            }
+                        }
+                        res.data_mut().copy_from_slice(&buf);
+                    }
                     "wipe" => {
                         res.draw_pixmap(0, 0, pv.as_ref(), &plain, Transform::identity(), None);
                         let r = match dir {
@@ -714,8 +895,8 @@ impl Renderer {
         let clip = s.background.as_ref().and_then(|b| b.clip.as_ref());
         let cur = match clip {
             Some(c) => {
-                let mut d = self.clip_decoder(c, n)?;
-                let f = d.next().to_vec();
+                let mut d = self.clip_player(c, self.doc.scene_frames(s), n)?;
+                let f = d.next()?;
                 self.scene_frame(si, n, Some(&f))
             }
             None => self.scene_frame(si, n, None),
@@ -744,14 +925,14 @@ impl Renderer {
             let s = &self.doc.scenes[si];
             let nf = self.doc.scene_frames(s);
             let mut dec = match s.background.as_ref().and_then(|b| b.clip.as_ref()) {
-                Some(c) => Some(self.clip_decoder(c, 0)?),
+                Some(c) => Some(self.clip_player(c, nf, 0)?),
                 None => None,
             };
             let mut last = None;
             for n in 0..nf {
                 let cur = match dec.as_mut() {
                     Some(d) => {
-                        let f = d.next().to_vec();
+                        let f = d.next()?;
                         self.scene_frame(si, n, Some(&f))
                     }
                     None => self.scene_frame(si, n, None),

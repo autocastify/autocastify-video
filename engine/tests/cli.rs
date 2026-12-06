@@ -357,3 +357,191 @@ fn element_positions_follow_motion_and_text_width() {
     assert_eq!(late["drawn"], false, "{late}");
     assert!(v["elements"].as_array().unwrap().iter().all(|e| e["box"].is_object()));
 }
+
+
+/// 프레임 PNG의 RGB 원시 바이트.
+fn raw(png: &Path) -> Vec<u8> {
+    Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(png).args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap().stdout
+}
+
+fn clip_scene(id: &str, clip_extra: Value) -> Value {
+    let mut c = json!({"source": "clip", "in": 0});
+    for (k, v) in clip_extra.as_object().unwrap() {
+        c[k] = v.clone();
+    }
+    json!({"id": id, "seconds": 2.0, "background": {"clip": c}})
+}
+
+/// 한 장면짜리 문서의 한 시각 프레임(무작위 접근 경로).
+fn scene_frame_png(d: &Path, name: &str, clip_extra: Value, at: &str) -> PathBuf {
+    let dc = doc(json!({}), json!([clip_scene("a", clip_extra)]));
+    let p = write(d, &format!("{name}.json"), &dc);
+    let out = d.join(format!("{name}-{at}.png"));
+    let (code, v, err) = run(d, &["frame", &p, "--at", at, "-o", &out.to_string_lossy()]);
+    assert_eq!(code, 0, "{name}: {v} {err}");
+    out
+}
+
+#[test]
+fn slow_motion_and_freeze_frames_play_the_requested_source_times() {
+    let d = workdir("speeds");
+    // 기준: 보통 속도 — 장면 시각 t의 프레임 = 소재 t초.
+    let normal = |at: &str| raw(&scene_frame_png(&d, "n", json!({}), at));
+    let src_05 = normal("0.5");
+    assert_ne!(src_05, normal("1.0"), "소재는 움직인다");
+    // 느리게: 처음부터 0.5배 → 장면 1.0초 = 소재 0.5초.
+    let slow = json!({"speeds": [{"from": 0, "speed": 0.5}]});
+    assert_eq!(raw(&scene_frame_png(&d, "slow", slow.clone(), "1.0")), src_05, "0.5배: 장면 1.0초가 소재 0.5초");
+    assert_eq!(raw(&scene_frame_png(&d, "slow", slow, "0.5")), normal("0.25"), "0.5배: 장면 0.5초가 소재 0.25초");
+    // 정지: 0.5~1.5초를 소재 0.5초에 멈추고 이어 달린다.
+    let frz = json!({"speeds": [{"from": 0.5, "speed": 0}, {"from": 1.5, "speed": 1}]});
+    for at in ["0.5", "0.8", "1.2", "1.4667"] {
+        assert_eq!(raw(&scene_frame_png(&d, "frz", frz.clone(), at)), src_05, "정지 구간 {at}초는 소재 0.5초 프레임");
+    }
+    assert_eq!(raw(&scene_frame_png(&d, "frz", frz.clone(), "0.4667")), normal("0.4667"), "정지 직전은 보통 속도");
+    assert_eq!(raw(&scene_frame_png(&d, "frz", frz.clone(), "1.9")), normal("0.9"), "정지가 풀리면 멈춘 자리(0.5초)부터 이어진다: 장면 1.9초 = 소재 0.9초");
+    // 렌더(순차 경로)도 같은 결과: 정지 구간의 연속 프레임은 거의 같고 정지 앞뒤는 움직인다. 정지 구간 안 두 프레임 차 < 구간 밖 두 프레임 차.
+    let dc = doc(json!({}), json!([clip_scene("a", frz)]));
+    let p = write(&d, "frz-render.json", &dc);
+    let out = d.join("frz.mp4").to_string_lossy().to_string();
+    let (code, v, err) = run(&d, &["render", &p, "-o", &out, "--quality", "high"]);
+    assert_eq!(code, 0, "{v} {err}");
+    let grab = |t: &str| {
+        let png = d.join(format!("g-{t}.png"));
+        let st = Command::new("ffmpeg").args(["-y", "-v", "error", "-ss", t, "-i", &out, "-frames:v", "1"]).arg(&png).status().unwrap();
+        assert!(st.success());
+        raw(&png)
+    };
+    let diff = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(x, y)| (*x as i64 - *y as i64).abs()).sum::<i64>() as f64 / a.len() as f64;
+    let (f_a, f_b, m_a, m_b) = (grab("0.7"), grab("1.3"), grab("1.6"), grab("1.9"));
+    assert!(diff(&f_a, &f_b) < 1.0, "정지 구간 안 두 프레임은 같다: {}", diff(&f_a, &f_b));
+    assert!(diff(&m_a, &m_b) > 3.0, "정지가 풀린 뒤는 움직인다: {}", diff(&m_a, &m_b));
+}
+
+#[test]
+fn speed_steps_are_validated() {
+    let d = workdir("speeds-bad");
+    let case = |name: &str, extra: Value| {
+        let dc = doc(json!({}), json!([clip_scene("a", extra)]));
+        run(&d, &["validate", &write(&d, name, &dc)])
+    };
+    let (code, v, _) = case("ok", json!({"speeds": [{"from": 0, "speed": 0.5}, {"from": 1.0, "speed": 0}]}));
+    assert_eq!(code, 0, "{v}");
+    let (code, v, _) = case("order", json!({"speeds": [{"from": 1.0, "speed": 1}, {"from": 0.5, "speed": 2}]}));
+    assert_ne!(code, 0);
+    assert!(problems(&v).contains("오름차순"), "{v}");
+    let (code, v, _) = case("range", json!({"speeds": [{"from": 5.0, "speed": 1}]}));
+    assert_ne!(code, 0);
+    assert!(problems(&v).contains("장면 길이"), "{v}");
+    let (code, v, _) = case("neg", json!({"speeds": [{"from": 0.5, "speed": -1}]}));
+    assert_ne!(code, 0);
+    assert!(problems(&v).contains("정지 프레임"), "{v}");
+    // 소재(4초)를 넘겨 쓰는 속도는 거절: 2초 장면을 3배속이면 소재 6초
+    let (code, v, _) = case("over", json!({"speeds": [{"from": 0, "speed": 3}]}));
+    assert_ne!(code, 0);
+    assert!(problems(&v).contains("소재 길이"), "{v}");
+}
+
+#[test]
+fn speed_steps_keep_beat_cuts_and_sync_aligned() {
+    let d = workdir("speeds-beat");
+    let beats = json!({"track": 0, "mode": "grid", "times": [0.5, 1.0, 1.5, 2.0]});
+    let audio = json!([{"source": "clip", "in": 0, "at": 0, "out": 3.0}]);
+    let mut s1 = clip_scene("a", json!({"sync": true, "speeds": [{"from": 0.2, "speed": 0}, {"from": 0.4, "speed": 1}]}));
+    s1.as_object_mut().unwrap().remove("seconds");
+    s1["untilBeat"] = json!(1);
+    let mut s2 = clip_scene("b", json!({"sync": true, "speeds": [{"from": 0.2, "speed": 0.5}]}));
+    s2.as_object_mut().unwrap().remove("seconds");
+    s2["untilBeat"] = json!(3);
+    let p = write(&d, "b.json", &doc(json!({"audio": audio, "beats": beats}), json!([s1, s2])));
+    let out = d.join("b.mp4").to_string_lossy().to_string();
+    let (code, v, err) = run(&d, &["render", &p, "-o", &out]);
+    assert_eq!(code, 0, "{v} {err}");
+    for c in v["beats"]["cuts"].as_array().unwrap() {
+        assert!(c["diffMs"].as_f64().unwrap().abs() <= 1000.0 / 30.0 / 2.0 + 1e-6, "속도 구간이 있어도 컷은 박자에 놓인다: {c}");
+    }
+    let (_, ins, _) = run(&d, &["inspect", &out]);
+    assert_eq!(ins["streams"][0]["nb_read_frames"], "60", "장면 길이는 박자가 정한다(속도는 길이를 안 바꾼다): {ins}");
+}
+
+/// 한 줄(y)의 RGB 픽셀들.
+fn row(png: &Path, y: u32, w: u32) -> Vec<(u8, u8, u8)> {
+    let o = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(png).args(["-vf", &format!("crop={w}:1:0:{y}"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap();
+    o.stdout.chunks(3).map(|c| (c[0], c[1], c[2])).collect()
+}
+
+#[test]
+fn soft_wipe_edges_blend_and_hard_edges_do_not() {
+    let d = workdir("soft");
+    let case = |name: &str, tr: Value| {
+        let dc = doc(json!({}), json!([plain_scene("a", "#ff0000", Value::Null), plain_scene("b", "#0000ff", tr)]));
+        frame_twice(&d, &dc, name, "1.2333")
+    };
+    // 전환 진행 0.5. 단단한 가장자리: 한 줄에 순수 빨강·파랑만 있다. 부드러운 가장자리: 사이에 섞인 색이 있고 양 끝은 순수.
+    let hard = row(&case("hard", json!({"kind": "wipe", "seconds": 0.5})), 100, 320);
+    assert!(hard.iter().all(|c| near(*c, (255, 0, 0), 3) || near(*c, (0, 0, 255), 3)), "직선 가장자리는 섞이지 않는다");
+    let soft = row(&case("soft", json!({"kind": "wipe", "seconds": 0.5, "softness": 0.5})), 100, 320);
+    assert!(near(soft[2], (255, 0, 0), 3) && near(soft[317], (0, 0, 255), 3), "양 끝은 순수: {:?} {:?}", soft[2], soft[317]);
+    let mixed = soft.iter().filter(|c| c.0 > 40 && c.2 > 40).count();
+    assert!(mixed > 60, "가장자리 띠가 섞인 색으로 채워진다: {mixed}칸");
+    // 띠가 가운데 근처에서 부드럽게 이어진다(빨강이 단조 감소)
+    assert!(soft.windows(2).all(|w| w[1].0 as i32 <= w[0].0 as i32 + 1), "빨강은 왼쪽→오른쪽으로 줄어든다");
+}
+
+#[test]
+fn soft_wipe_in_shape_and_shape_shadow_render() {
+    let d = workdir("shadow");
+    let shape = |motion: Value| {
+        let mut e = json!({"id": "r", "kind": "shape", "shape": {"type": "rect", "fill": "#00ff00"}, "box": {"x": 20, "y": 100, "w": 280, "h": 100}});
+        if !motion.is_null() {
+            e["motion"] = motion;
+        }
+        e
+    };
+    let one = |els: Value| {
+        let mut s = plain_scene("a", "#000000", Value::Null);
+        s["elements"] = els;
+        doc(json!({}), json!([s]))
+    };
+    // wipe-in: 중간 시각에 단단한 가장자리는 순수 초록/검정, 부드러운 가장자리는 섞인 초록이 있다.
+    let hard = row(&frame_twice(&d, &one(json!([shape(json!({"preset": "wipe-in", "duration": 1.0}))])), "wi-hard", "0.2"), 150, 320);
+    assert!(hard.iter().all(|c| near(*c, (0, 255, 0), 3) || near(*c, (0, 0, 0), 3)), "단단한 가림막은 섞이지 않는다");
+    let soft = row(&frame_twice(&d, &one(json!([shape(json!({"preset": "wipe-in", "duration": 1.0, "softness": 0.6}))])), "wi-soft", "0.2"), 150, 320);
+    assert!(soft.iter().filter(|c| c.1 > 30 && c.1 < 225).count() > 20, "부드러운 가림막은 가장자리에 중간 밝기 띠가 있다");
+    // 그림자: dx 30·dy 30, 흐림 0 → 도형(20..300, 100..200) 오른쪽 아래로 빨간 사각이 삐져나온다.
+    let mut r = shape(Value::Null);
+    r["box"] = json!({"x": 40, "y": 100, "w": 100, "h": 100});
+    let mut with = r.clone();
+    with["style"] = json!({"shadow": {"dx": 30, "dy": 30, "blur": 0, "color": "#ff0000"}});
+    let f = frame_twice(&d, &one(json!([with.clone()])), "sh", "0.5");
+    assert!(near(pixel(&f, 90, 150), (0, 255, 0), 3), "도형은 그림자 위에 그려진다");
+    assert!(near(pixel(&f, 160, 220), (255, 0, 0), 3), "그림자는 오른쪽 아래로 밀린다");
+    assert!(near(pixel(&f, 50, 220), (0, 0, 0), 3), "왼쪽 아래(그림자 밖)는 배경");
+    // 번짐: blur 20 → 그림자 가장자리 밖에도 옅은 빨강이 번지고 안쪽 중심은 짙다.
+    with["style"] = json!({"shadow": {"dx": 0, "dy": 0, "blur": 20, "color": "#ff0000"}});
+    let fb = frame_twice(&d, &one(json!([with])), "sh-blur", "0.5");
+    let edge = pixel(&fb, 144, 150);
+    assert!(edge.0 > 20 && edge.0 < 230 && edge.1 < 5, "도형 밖 4px에 옅은 빨강 번짐: {edge:?}");
+    assert!(near(pixel(&fb, 170, 150), (0, 0, 0), 3), "번짐 범위(흐림 반지름 10px) 밖은 배경");
+    // 그림자 없는 같은 도형은 그 자리가 배경이다.
+    let none = frame_twice(&d, &one(json!([r])), "sh-none", "0.5");
+    assert!(near(pixel(&none, 150, 150), (0, 0, 0), 3));
+}
+
+#[test]
+fn shadow_rules_and_softness_ranges_are_validated() {
+    let d = workdir("shadow-bad");
+    let mut s = plain_scene("a", "#000000", Value::Null);
+    s["elements"] = json!([{"id": "ln", "kind": "shape", "shape": {"type": "line"}, "style": {"stroke": {"color": "#fff", "width": 4}, "shadow": {"color": "#000"}}, "box": {"x": 20, "y": 20, "w": 100, "h": 100}}]);
+    let (code, v, _) = run(&d, &["validate", &write(&d, "a.json", &doc(json!({}), json!([s])))]);
+    assert_ne!(code, 0);
+    assert!(problems(&v).contains("그림자"), "{v}");
+    let dc = doc(json!({}), json!([plain_scene("a", "#ff0000", Value::Null), plain_scene("b", "#0000ff", json!({"kind": "fade", "seconds": 0.3, "softness": 0.3}))]));
+    let (code, v, _) = run(&d, &["validate", &write(&d, "b.json", &dc)]);
+    assert_ne!(code, 0);
+    assert!(problems(&v).contains("wipe에만"), "{v}");
+    let dc = doc(json!({}), json!([plain_scene("a", "#ff0000", Value::Null), plain_scene("b", "#0000ff", json!({"kind": "wipe", "seconds": 0.3, "softness": 1.5}))]));
+    let (code, v, _) = run(&d, &["validate", &write(&d, "c.json", &dc)]);
+    assert_ne!(code, 0);
+    assert!(problems(&v).contains("0~1"), "{v}");
+}

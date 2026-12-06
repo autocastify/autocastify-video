@@ -190,9 +190,9 @@ flowchart LR
 | 설정 조회 | `get_settings`·`GET /documents/:id/settings`·`video settings <doc>`: 해상도·fps·규격 이름·길이·장면·소리 트랙 수·`meta`·기본 화질 + 고를 수 있는 화질·규격 목록 |
 | 타임라인 | `get_timeline`: 줄 `scenes`·`elements/<n>`(장면 안 n번째 요소)·`effects`·`audio/<n>`별 항목(요소 id·종류·시작·끝 초·글자·박스·모션)과 박자 시각 |
 | 요소 주소 | `<장면 id>/<요소 id>` — 문서의 id에서 오므로 순서·시각·글자를 고쳐도 안 바뀐다. 장면 안 요소 id 중복은 검증이 거절한다 |
-| 시각별 요소 | 프레임 응답의 `elements[]`: 그 시각에 보이는 요소의 `x·y·w·h`(문서 해상도 픽셀) = **그 시각에 실제 그려진 자리**. 모션 프리셋의 이동·배율, 글자 요소의 실제 폭·높이(글리프 칸의 합 — 줄바꿈·정렬 반영, 줄 높이는 ascent+descent), 테두리 두께, `wipe-in`의 열린 폭을 반영한다. 렌더와 같은 계산(`render.rs`의 `text_layout`·`glyph_tf`·`box_motion` → `Renderer::element_rect`)을 쓰므로 두 벌이 아니다. 문서의 원래 박스는 `box: {x,y,w,h}`로 따로 남는다. 아직 아무것도 안 나온 요소(모션 시작 전)는 `drawn: false`이고 `x…h`는 `box`와 같다. 그림자·글로우의 번짐은 넣지 않는다 |
+| 시각별 요소 | 프레임 응답의 `elements[]`: 그 시각에 보이는 요소의 `x·y·w·h`(문서 해상도 픽셀) = **그 시각에 실제 그려진 자리**. 모션 프리셋의 이동·배율, 글자 요소의 실제 폭·높이(글리프 칸의 합 — 줄바꿈·정렬 반영, 줄 높이는 ascent+descent), 테두리 두께, `wipe-in`의 열린 폭을 반영한다. 렌더와 같은 계산(`render.rs`의 `text_layout`·`glyph_tf`·`box_motion` → `Renderer::element_rect`)을 쓰므로 두 벌이 아니다. 문서의 원래 박스는 `box: {x,y,w,h}`로 따로 남는다. 아직 아무것도 안 나온 요소(모션 시작 전)는 `drawn: false`이고 `x…h`는 `box`와 같다. 그림자·글로우의 번짐은 넣지 않는다(4판의 도형 그림자도 같다 — `x…h`는 도형 자체의 자리, 그림자는 그 밖으로 번질 수 있다) |
 | 결과 검사의 이상 구간 | `GET /renders/:id/inspection`·`inspect_result`의 `anomalies: {black[], frozen[], suspicious, criteria}`. 구간마다 `start·end·seconds`(초)·`scene`(구간 가운데가 든 장면 id)·`intended`·`reason`. 수단: ffmpeg `blackdetect`(0.3초 이상, 화소 98%가 밝기 10% 이하)·`freezedetect`(0.7초 이상, 프레임 변화 -60dB 이하), 화면을 1/4로 줄여 읽는다 |
-| 의도와 이상의 구분 | 렌더를 제출할 때 장면마다 의도 정보를 정해 작업 기록(`timeline.scenes[].intent`)에 남긴다: **소재 클립이 없는 장면**은 배경색·요소뿐이라 멈춰 있는 것이 설계(`still`)이고, 그중 배경이 검정(밝기 합 ≤ 78)이면 검은 것도 의도(`blackOk`)다. 검정을 거치는 `dip`(색 생략·검정)은 그 장면 앞 전환 시간 안의 검은 구간이 의도다. 이 셋에 들면 `intended: true`, 소재 클립이 있는 장면에서 생긴 검은·멈춘 구간은 `intended: false`(소재가 검거나 멈춘 것일 수 있다)로 `suspicious`에 센다. 한계: 소재 자체가 일부러 멈춘 장면(정지 컷)도 의심으로 나온다 — 의도를 문서에 적는 칸은 아직 없다. 이 기능 이전 작업은 `intent`가 없어 구간이 전부 의심으로 나온다. CLI `video inspect`는 문서가 없어 `anomalies`를 내지 않는다 |
+| 의도와 이상의 구분 | 렌더를 제출할 때 장면마다 의도 정보를 정해 작업 기록(`timeline.scenes[].intent`)에 남긴다: **소재 클립이 없는 장면**은 배경색·요소뿐이라 멈춰 있는 것이 설계(`still`)이고, 그중 배경이 검정(밝기 합 ≤ 78)이면 검은 것도 의도(`blackOk`)다. 검정을 거치는 `dip`(색 생략·검정)은 그 장면 앞 전환 시간 안의 검은 구간이 의도다. 이 셋에 들면 `intended: true`, 소재 클립이 있는 장면에서 생긴 검은·멈춘 구간은 `intended: false`(소재가 검거나 멈춘 것일 수 있다)로 `suspicious`에 센다. **문서가 적은 정지 프레임**(`clip.speeds`의 `speed: 0`, §12)은 장면 의도 `freezes`(장면 안 `[from, to)`초)로 남아, 그 구간(±0.1초)에 가운데가 드는 멈춘 구간은 `intended: true`(이유 「문서가 적은 정지 프레임」)다. 한계: 문서에 안 적은 채 소재 자체가 멈춘 컷은 여전히 의심으로 나온다. 이 기능 이전 작업은 `intent`가 없어 구간이 전부 의심으로 나온다. CLI `video inspect`는 문서가 없어 `anomalies`를 내지 않는다 |
 | 판 | 등록한 문서에 판(1판·2판…)을 쌓는다. 되돌리기는 앞 판 내용을 새 판으로 한 번 더 쌓는다(이력은 지워지지 않는다). `revert`의 기본 대상은 최신 바로 앞 판 — 연달아 부르면 두 판 사이를 오간다 |
 
 ## 12. 요소(도형·이미지)·전환·효과 확장 (3판)
@@ -208,7 +208,7 @@ flowchart LR
 | 로고·등급 마크·타이틀 카드(이미지·큰 글자, 네 편 모두 첫·끝 장면) | 네 편 모두 | `image` 요소(투명 PNG·원격 주소) |
 | 대화창·자막 띠 같은 패널, 강조 띠 | Sea of Stars·Hi-Fi RUSH·Hades II | `shape` 요소(사각·둥근 사각·선·그라데이션) |
 | 글자가 가림막으로 열리며 등장 | 타이틀 카드 | `motion.preset: wipe-in`(글자·도형·이미지) |
-| 느린 재생·정지 구간 | 프레임 통계로 못 잼 | **이번 판 안 함** — 속도 키프레임은 디코더를 구간마다 다시 열어야 해 따로 설계한다 |
+| 느린 재생·정지 구간 | 프레임 통계로 못 잼 | 3판에서는 안 함 → **4판에서 함**(아래 §12 4판) |
 
 문서 변경(스키마 `schema/videodoc.v1.schema.json`, 코드 `doc.rs`·`validate.rs`·`render.rs`):
 
@@ -226,7 +226,7 @@ flowchart LR
 
 고친 기존 버그: `motion.onBeat`와 `visible.fromBeat`를 함께 쓰면(예고편 시험 문서가 그렇게 썼다) 모션 지연이 **두 번** 더해져 글자가 박자보다 늦게 나타났다. `motion.delay`는 요소가 보이기 시작한 시각(`visible.from`) 기준이므로, `onBeat`가 풀리는 장면 시작 기준 시각에서 `visible` 시작을 빼도록 했다(`resolve.rs`). 이 고침 전에 렌더한 예고편 시험 영상 두 편(2판)은 글자 등장이 그만큼 늦다.
 
-테스트(`engine/tests/cli.rs`): 새 전환 7종·flash 색·세기, 도형(사각·둥근 사각·그라데이션·선)·이미지(반투명 PNG·cover)·flash 효과·가림막 글자를 **같은 프레임 두 번이 바이트로 같은지**(해시 재현)와 **정해진 픽셀 색**으로 확인한다. 거절 문서·onBeat 지연도 확인한다. 한계: 가림판 가장자리는 부드럽지 않은 직선이고(wipe·wipe-in), 도형에는 그림자가 없다.
+테스트(`engine/tests/cli.rs`): 새 전환 7종·flash 색·세기, 도형(사각·둥근 사각·그라데이션·선)·이미지(반투명 PNG·cover)·flash 효과·가림막 글자를 **같은 프레임 두 번이 바이트로 같은지**(해시 재현)와 **정해진 픽셀 색**으로 확인한다. 거절 문서·onBeat 지연도 확인한다. 한계(3판 시점): 가림판 가장자리는 직선이고 도형에는 그림자가 없었다 → 4판에서 해결(아래).
 
 
 ## 13. 작성 안내·본보기 문서, 게임 이름만으로 예고편 찾기 (2026-12-06)
@@ -237,3 +237,26 @@ flowchart LR
 - 서버 `instructions`·`describe_schema`·`create_document` 도구 설명에 "먼저 authoring_guide를 읽는다"를 넣었다. `describe_schema` 응답 `vocabulary.authoring`도 같은 말을 한다.
 - **find_trailer**: 연동 API의 기본 조회(`makerNames`·`channelIds` 없음)는 넷플릭스 코리아 채널 한정 규칙이라 게임 제목은 NOT_FOUND다(실측). 연동 API는 건드리지 않고, 엔진이 `makerNames`를 채운다 — 호출이 주면 그것, 없으면 주요 제작·유통사 기본 목록(`DEFAULT_MAKERS`, 10개). 호출이 `channelIds`를 줄 수도 있다. 연동 API는 같은 키의 NOT_FOUND를 7일 캐시하므로 키 해시에 `makerNames`·`channelIds`를 넣어, 찾는 범위를 바꾸면 다시 찾는다. 한계: 기본 목록에 없는 제작사 게임(인디 등)은 `makerNames`를 줘야 한다(실측: Supergiant Games 지정 없이는 Hades를 못 찾음, Team Cherry 지정 시 Hollow Knight 찾음).
 - 시험: `engine/tests/http.rs::authoring_guide_example_validates_and_renders` — 안내가 돌려준 본보기를 값만 바꿔 validate 통과·렌더 완료까지 본다.
+
+
+### 4판 — 구간별 재생 속도·정지 프레임, 부드러운 가장자리, 도형 그림자 (2026-12-06)
+
+요구 「실제 게임 소개 영상 수준」 중 3판이 못 한 것. 스키마 `clip.speeds`·`transition.softness`·`motion.softness`·도형 `style.shadow`, 코드 `doc.rs`·`validate.rs`·`render.rs`(`clip_segments`·`ClipPlayer`)·`jobs.rs`·`ops.rs`.
+
+| 항목 | 뜻 |
+|---|---|
+| `clip.speeds: [{from, speed}]` | **장면 안 초**(`from`, 오름차순) 시각부터 `speed`배로 흐른다. 첫 `from` 앞은 `clip.speed`(기본 1). `speed: 0` = 그 시각의 소재 프레임을 멈춰 잡는 **정지 프레임**(위에 글자를 얹는다). 0~8, 구간은 장면 길이 안 |
+| 구현 | `clip_segments`가 `speed`·`speeds`를 프레임 구간(`Seg`: 시작·끝 프레임, 소재 시작 초, 속도)으로 풀고 `ClipPlayer`가 구간마다 ffmpeg 디코더를 새로 연다(구간 안은 기존처럼 `setpts=PTS/speed,fps`). 정지 구간은 한 프레임만 디코드해 붙든다. 무작위 접근(`frame`)은 그 프레임이 든 구간만 연다. `speeds`가 없으면 구간 하나라 1~3판과 같은 결과다 |
+| 검증 | 속도 구간이 쓰는 소재 길이(속도 적분)가 소재 길이를 넘으면 거절한다(`speeds`가 있으면 `out`은 쓰이지 않는다). `from` 오름차순·장면 안, 속도 0~8 |
+| **소리** | 정함: 소리는 `audio[]` 트랙이 따로 가지므로 **속도의 영향을 받지 않는다** — 원음 유지(1배, 끊기·음높이 변화 없음). 까닭: 예고편은 음악·타격음이 박자의 기준이라 소리가 늘어나면 박자 맞춤이 깨진다. 슬로모에서 소리도 느려지길 원하면 소리 트랙을 `at`·`in`·`out`으로 나눠 놓는다 |
+| **박자 맞춤과의 관계** | `speeds`는 **장면 안 시각**으로 적고 장면 길이는 `untilBeat`가 정하므로 속도는 컷 시각을 바꾸지 않는다(테스트: 정지·슬로모 장면에서도 컷 오차 ≤ 반 프레임, 프레임 수 불변). `clip.sync`는 `in`에 장면 시작을 더하므로 같이 써도 소재 시작은 어긋나지 않는다 — 다만 슬로모·정지로 소재를 덜 쓰면 장면 끝의 소재 시각은 소리 시각보다 뒤처진다(슬로모의 뜻). 글자 등장은 `onBeat`·`fromBeat` 그대로 |
+| 결과 검사 | 정지 프레임 구간은 `intended: true`(§11). 슬로모는 계속 움직여 이상으로 안 잡힌다 |
+| `transition.softness` (wipe) | 0~1(기본 0 = 직선), 이동 축 길이에 대한 가장자리 띠 폭 비율. 축을 0~1로 정규화해 띠 안에서 알파가 smoothstep으로 오른다(`front = e·(1+softness)`라 끝에서 띠가 화면을 벗어난다). 0이면 3판과 같은 직선 경로 |
+| `motion.softness` (wipe-in) | 같은 뜻 — 열리는 길이(박스 폭+양쪽 여백)에 대한 띠 폭 비율. `element_rect`의 열린 폭은 띠 끝까지(`×(1+softness)`)로 잰다 |
+| 도형 `style.shadow` | `{dx, dy, blur, color}` — 글자와 같은 형식. `rect`·`rrect`(채움+테두리 실루엣)에 쓴다. `line`·`image`에는 못 쓴다(검증이 거절). 실루엣을 번짐 여백을 둔 레이어에 그려 상자 흐림(반지름 blur/2, 가로·세로 한 번씩)을 먹이고 (dx, dy)만큼 옮겨 도형 아래에 합성한다. 모션의 이동·배율·투명도를 따른다 |
+| 요소 위치와 그림자 | `element_rect`는 그림자를 넣지 않는다(글자 그림자와 같은 규칙) — 도형의 `x…h`는 도형 자체의 자리다 |
+
+시험 영상: `scripts/intro-test.sh`(템플릿 `trial/intro.template.json`에 4판 어휘 반영: pace 장면 0.4~1.5초 0.35배, zoomin 장면 1.0~1.8초 정지, action 전환 wipe `softness 0.35`, 가림막 글자 `softness 0.4`, 패널·칩 그림자). 결과 `trial/out/intro-engine4.mp4`(18.9초 1080x1920, 소리 포함), 렌더 39.1초(영상 1초에 약 2.07초). 정지 구간의 프레임 반복을 접촉 시트로 눈으로도 확인했다. 한 번에 다시 만들기: `scripts/intro-test.sh U8lJRcUeEMs 4 19 1145350 "Hades II" … intro-engine4`(연동 API 3360·파일 저장소 3340 필요).
+
+테스트(`engine/tests/cli.rs`·`http.rs`): 느린 재생·정지의 소재 시각을 **프레임 바이트 비교**(장면 1.0초 = 소재 0.5초, 정지 구간 네 시각이 같은 프레임, 풀린 뒤 이어짐)와 렌더된 MP4의 프레임 차이(정지 구간 안 < 풀린 뒤)로 확인, 속도 검증 거절, 속도 구간+박자 컷·프레임 수, 부드러운 wipe·wipe-in의 가장자리 색 띠(직선은 순수색만), 도형 그림자의 위치·번짐·그림자 없음 대조, 그림자 거절 규칙, 정지 프레임 의도 판정.
+한계: 슬로모는 프레임을 복제할 뿐 중간 프레임을 만들지 않는다(30fps 소재의 0.35배는 약간 끊겨 보인다). 속도는 즉시 바뀐다(이징 없음). 이미지·선 그림자, 글로우는 없다. 속도 구간마다 ffmpeg를 다시 여는 비용이 있다.

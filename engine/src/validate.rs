@@ -111,6 +111,13 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
             add(&mut p, format!("{sp}.seconds"), "0보다 커야 한다".into());
         }
         if let Some(t) = &s.transition {
+            if let Some(sf) = t.softness {
+                if t.kind != "wipe" {
+                    add(&mut p, format!("{sp}.transition.softness"), "softness는 wipe에만 쓴다".into());
+                } else if !(0.0..=1.0).contains(&sf) {
+                    add(&mut p, format!("{sp}.transition.softness"), "0~1".into());
+                }
+            }
             if !["cut", "fade", "flash", "dip", "wipe", "slide", "zoom"].contains(&t.kind.as_str()) {
                 add(&mut p, format!("{sp}.transition.kind"), format!("cut|fade|flash|dip|wipe|slide|zoom만 가능: {}", t.kind));
             }
@@ -153,8 +160,37 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
                     Some(src) if src.kind != "video" => add(&mut p, format!("{sp}.background.clip.source"), "v1 엔진은 video 소재만 클립으로 쓴다".into()),
                     Some(_) => {
                         let speed = c.speed.unwrap_or(1.0);
-                        let out = c.out.unwrap_or(c.in_ + s.seconds.unwrap_or(0.0) * speed);
-                        if out <= c.in_ {
+                        let secs = s.seconds.unwrap_or(0.0);
+                        let mut prev_from = -1.0f64;
+                        for (ki, k) in c.speeds.iter().enumerate() {
+                            let kp = format!("{sp}.background.clip.speeds[{ki}]");
+                            if k.from < 0.0 || (secs > 0.0 && k.from >= secs) {
+                                add(&mut p, format!("{kp}.from"), format!("장면 길이({secs}초) 안이어야 한다: {}", k.from));
+                            }
+                            if k.from <= prev_from {
+                                add(&mut p, format!("{kp}.from"), "from은 앞 항목보다 커야 한다(오름차순)".into());
+                            }
+                            prev_from = k.from;
+                            if k.speed < 0.0 || k.speed > 8.0 {
+                                add(&mut p, format!("{kp}.speed"), "0 이상 8 이하(0은 정지 프레임)".into());
+                            }
+                        }
+                        // 소재를 쓰는 길이 = 구간별 속도의 적분. 속도 구간이 있으면 out 대신 이것으로 소재 끝을 잰다.
+                        let used: f64 = if c.speeds.is_empty() {
+                            secs * speed
+                        } else {
+                            let mut sorted: Vec<(f64, f64)> = c.speeds.iter().map(|k| (k.from.clamp(0.0, secs), k.speed)).collect();
+                            sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                            let (mut t0, mut sp, mut acc) = (0.0, speed, 0.0);
+                            for (f, ns) in sorted {
+                                acc += (f - t0) * sp;
+                                t0 = f;
+                                sp = ns;
+                            }
+                            acc + (secs - t0) * sp
+                        };
+                        let out = if c.speeds.is_empty() { c.out.unwrap_or(c.in_ + used) } else { c.in_ + used };
+                        if out <= c.in_ && c.speeds.is_empty() {
                             add(&mut p, format!("{sp}.background.clip"), "out은 in보다 커야 한다".into());
                         }
                         if let Some(d) = durations.get(&c.source) {
@@ -195,6 +231,13 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
                 if !["fade-up", "scale-in", "slide-left", "slide-right", "fade", "wipe-in"].contains(&m.preset.as_str()) {
                     add(&mut p, format!("{ep}.motion.preset"), format!("모르는 프리셋: {}", m.preset));
                 }
+                if let Some(sf) = m.softness {
+                    if m.preset != "wipe-in" {
+                        add(&mut p, format!("{ep}.motion.softness"), "softness는 wipe-in에만 쓴다".into());
+                    } else if !(0.0..=1.0).contains(&sf) {
+                        add(&mut p, format!("{ep}.motion.softness"), "0~1".into());
+                    }
+                }
                 if m.stagger.is_some() && e.kind != "text" {
                     add(&mut p, format!("{ep}.motion.stagger"), "stagger는 글자 요소에만 쓴다".into());
                 }
@@ -207,8 +250,16 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
                         add(&mut p, format!("{ep}.style.stroke.color"), format!("색을 풀 수 없다: {}", s.color));
                     }
                 }
-                if e.value.is_some() || st.font.is_some() || st.size.is_some() || st.shadow.is_some() {
-                    add(&mut p, format!("{ep}.style"), "shape·image에는 글자 속성(value·font·size)과 shadow를 쓸 수 없다".into());
+                if e.value.is_some() || st.font.is_some() || st.size.is_some() {
+                    add(&mut p, format!("{ep}.style"), "shape·image에는 글자 속성(value·font·size)을 쓸 수 없다".into());
+                }
+                if let Some(sd) = &st.shadow {
+                    if e.kind != "shape" || e.shape.as_ref().is_some_and(|x| x.kind == "line") {
+                        add(&mut p, format!("{ep}.style.shadow"), "그림자는 글자와 rect·rrect 도형에만 쓸 수 있다".into());
+                    }
+                    if bad(&sd.color) {
+                        add(&mut p, format!("{ep}.style.shadow.color"), format!("색을 풀 수 없다: {}", sd.color));
+                    }
                 }
                 if e.kind == "image" {
                     match e.source.as_ref().and_then(|k| doc.sources.get(k).map(|s| (k, s))) {

@@ -46,7 +46,19 @@ fn scene_intent(doc: &VideoDoc, sc: &crate::doc::Scene) -> Value {
     let no_clip = bg.is_none_or(|b| b.clip.is_none());
     let black = bg.and_then(|b| b.color.as_ref()).map_or(true, |c| doc.resolve_color(c).and_then(|x| crate::doc::parse_hex(&x)).is_some_and(|(r, g, b, _)| (r as u32 + g as u32 + b as u32) <= 3 * 26));
     let dip = sc.transition.as_ref().filter(|t| t.kind == "dip" && t.color.as_ref().map_or(true, |c| doc.resolve_color(c).and_then(|x| crate::doc::parse_hex(&x)).is_some_and(|(r, g, b, _)| (r as u32 + g as u32 + b as u32) <= 3 * 26))).map(|t| t.seconds.unwrap_or(0.0));
-    serde_json::json!({"still": no_clip, "blackOk": no_clip && black, "dipSeconds": dip})
+    // 문서가 적은 정지 프레임(speed 0) 구간 — 장면 안 [from, to) 초. 결과 검사가 이 구간의 멈춤을 의도로 본다.
+    let mut freezes: Vec<[f64; 2]> = vec![];
+    if let Some(c) = bg.and_then(|b| b.clip.as_ref()) {
+        let secs = sc.seconds.unwrap_or(0.0);
+        let mut steps: Vec<(f64, f64)> = c.speeds.iter().map(|k| (k.from, k.speed)).collect();
+        steps.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        for (i, (f, sp)) in steps.iter().enumerate() {
+            if *sp == 0.0 {
+                freezes.push([*f, steps.get(i + 1).map_or(secs, |n| n.0)]);
+            }
+        }
+    }
+    serde_json::json!({"still": no_clip, "blackOk": no_clip && black, "dipSeconds": dip, "freezes": freezes})
 }
 
 pub struct Jobs {

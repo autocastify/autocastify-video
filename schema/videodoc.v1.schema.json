@@ -233,6 +233,13 @@
                 "down"
               ],
               "description": "wipe·slide에서 새 장면이 들어오는 움직임의 방향(기본 left)"
+            },
+            "softness": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "default": 0,
+              "description": "wipe의 가장자리 부드러움(이동 길이에 대한 띠 폭 비율, 0 = 직선)"
             }
           }
         },
@@ -265,6 +272,19 @@
                   "exclusiveMinimum": 0,
                   "maximum": 8,
                   "default": 1
+                },
+                "speeds": {
+                  "type": "array",
+                  "description": "장면 시각별 재생 속도(오름차순). from(장면 안 초)부터 speed배로 흐른다. speed 0 = 정지 프레임. 첫 from 앞은 clip.speed. 소재 소리는 영향받지 않는다",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["from", "speed"],
+                    "properties": {
+                      "from": { "$ref": "#/$defs/seconds" },
+                      "speed": { "type": "number", "minimum": 0, "maximum": 8 }
+                    }
+                  }
                 },
                 "fit": {
                   "enum": [
@@ -574,6 +594,13 @@
             "duration": {
               "type": "number",
               "exclusiveMinimum": 0
+            },
+            "softness": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "default": 0,
+              "description": "wipe-in의 가장자리 부드러움(열리는 길이에 대한 띠 폭 비율, 0 = 직선)"
             },
             "stagger": {
               "enum": [

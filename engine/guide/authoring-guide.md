@@ -28,6 +28,8 @@
 - 글자가 소재 위에서 안 읽히면 그 뒤에 `shape`(rect·rrect)를 깐다: 아래쪽 어두운 그라데이션(`gradient from #00000000 to #000000dd, angle 90`), 반투명 패널(`fill #101018cc`).
 - `image` 요소는 게임 배너·로고에(`fit: contain`). 도형 `wipe-in`은 띠가 그어지는 연출.
 - 글자 모션: `wipe-in`(가림막이 걷히며 등장)·`scale-in`+`stagger: "char"`(글자 하나씩 튀어나옴, 글자 요소만)·`slide-left`·`fade-up`.
+- 하이라이트 순간은 `clip.speeds`로 느리게(`[{"from": 1.0, "speed": 0.35}, {"from": 2.0, "speed": 1}]`)하거나 `speed: 0`으로 멈춰 잡고 그 위에 글자를 얹는다(`from`은 장면 안 초). 소리는 속도와 무관하게 1배로 흐른다.
+- `wipe` 전환·`wipe-in` 모션에 `softness`(0~1, 0.3~0.5)를 주면 가장자리가 부드럽다. 패널·칩(rect·rrect)에는 `style.shadow {dx, dy, blur, color}`로 그림자를 준다.
 - `effects`: `shake`(frames 5~6, amplitude 10~14)와 `flash`는 하이라이트 순간 한두 번만.
 
 ## 글자 크기·안전 영역

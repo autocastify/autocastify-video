@@ -103,6 +103,8 @@ pub struct Transition {
     pub intensity: Option<f32>,
     /// wipe·slide의 방향(left|right|up|down, 기본 left) — 새 장면이 들어오는 움직임의 방향.
     pub direction: Option<String>,
+    /// wipe의 가장자리 부드러움 0~1(이동 축 길이에 대한 비율, 기본 0 = 직선).
+    pub softness: Option<f32>,
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -126,6 +128,17 @@ pub struct Clip {
     pub zoom: Option<Zoom>,
     /// true면 `in`을 장면이 시작하는 타임라인 시각에 더한다 — 컷이 박자로 밀려도 소재 원음과 어긋나지 않는다.
     pub sync: Option<bool>,
+    /// 장면 시각별 재생 속도 — `from`(장면 안 초)부터 `speed`로 흐른다. `speed: 0`은 그 시각의 소재 프레임을 멈춰 잡는 정지 프레임.
+    /// 첫 `from` 앞은 `speed`(기본 1)다. 소재 소리(audio 트랙)는 속도의 영향을 받지 않는다.
+    #[serde(default)]
+    pub speeds: Vec<SpeedStep>,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SpeedStep {
+    pub from: f64,
+    pub speed: f64,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -251,6 +264,8 @@ pub struct Motion {
     pub on_beat: Option<usize>,
     pub duration: Option<f64>,
     pub stagger: Option<String>,
+    /// wipe-in의 가장자리 부드러움 0~1(열리는 길이에 대한 비율, 기본 0 = 직선).
+    pub softness: Option<f32>,
 }
 
 #[derive(Deserialize, Debug, Clone)]

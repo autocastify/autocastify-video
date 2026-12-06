@@ -486,6 +486,32 @@ fn inspection_reports_black_and_frozen_segments_and_tells_intent_apart() {
     assert_eq!(v["anomalies"]["suspicious"], json!(0), "{v}");
 }
 
+/// 문서가 정지 프레임(speed 0)으로 적은 구간은 결과 검사가 의도로 보고, 적지 않은 정지 소재는 여전히 의심으로 본다.
+#[test]
+fn inspection_treats_documented_freeze_frames_as_intended() {
+    let (sp, _) = fake_storage();
+    let sv = start("freeze-intent", sp);
+    let mut d = doc("x", 2.4);
+    d["audio"] = json!([]);
+    // 소재(testsrc2)는 계속 움직인다. 0.4~1.8초를 정지 프레임으로 적는다.
+    d["scenes"][0]["background"]["clip"]["speeds"] = json!([{"from": 0.4, "speed": 0}, {"from": 1.8, "speed": 1}]);
+    d["scenes"][0]["elements"] = json!([]);
+    let (s, v) = api(&sv, "POST", "/renders", Some(&json!({"document": d, "quality": "preview"})));
+    assert_eq!(s, 202, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    assert_eq!(wait_done(&sv, &id)["status"], json!("COMPLETED"));
+    let (s, v) = api(&sv, "GET", &format!("/renders/{id}/inspection"), None);
+    assert_eq!(s, 200, "{v}");
+    let an = &v["anomalies"];
+    let fz = an["frozen"].as_array().unwrap();
+    assert!(!fz.is_empty(), "정지 구간이 탐지돼야 한다: {an}");
+    assert!(fz.iter().all(|x| x["intended"] == json!(true)), "{an}");
+    assert!(fz[0]["reason"].as_str().unwrap().contains("정지 프레임"), "{an}");
+    assert_eq!(an["suspicious"], json!(0), "{an}");
+    // 같은 정지를 문서에 안 적고 소재 자체가 멈춘 경우(앞 테스트)는 여전히 의심 — 이 문서는 정지 앞 0.4초가 움직여 정상으로 나온다.
+    assert_eq!(an["black"], json!([]), "{an}");
+}
+
 /// 작성 안내가 돌려준 본보기 문서는 값만 바꾸면 검증을 통과하고 그대로 렌더된다 — 안내와 엔진이 어긋나지 않게 한다.
 #[test]
 fn authoring_guide_example_validates_and_renders() {

@@ -220,6 +220,8 @@ pub fn inspect_render(ctx: &Ctx, id: &str) -> ApiResult<Value> {
                     (id, true, "검정을 거치는 dip 전환 구간".into())
                 } else if kind == "black" && intent["blackOk"] == true {
                     (id, true, "소재 클립 없는 검은 배경 장면".into())
+                } else if kind == "frozen" && intent["freezes"].as_array().is_some_and(|fz| fz.iter().any(|f| mid >= st + f[0].as_f64().unwrap_or(0.0) - 0.1 && mid <= st + f[1].as_f64().unwrap_or(0.0) + 0.1)) {
+                    (id, true, "문서가 적은 정지 프레임(clip.speeds의 speed 0) 구간".into())
                 } else if kind == "frozen" && intent["still"] == true {
                     (id, true, "소재 클립 없는 정지 장면".into())
                 } else {
@@ -233,7 +235,7 @@ pub fn inspect_render(ctx: &Ctx, id: &str) -> ApiResult<Value> {
     let frozen_v: Vec<Value> = frozen.into_iter().map(|x| classify("frozen", x)).collect();
     let suspicious = black_v.iter().chain(frozen_v.iter()).filter(|x| x["intended"] == false).count();
     v["anomalies"] = json!({"black": black_v, "frozen": frozen_v, "suspicious": suspicious,
-        "criteria": "검은 구간 ≥0.3초(화소 98%가 밝기 10% 이하), 멈춘 구간 ≥0.7초(프레임 변화 -60dB 이하). intended=소재 클립 없는 장면의 정지·검정, 검정 dip 전환"});
+        "criteria": "검은 구간 ≥0.3초(화소 98%가 밝기 10% 이하), 멈춘 구간 ≥0.7초(프레임 변화 -60dB 이하). intended=소재 클립 없는 장면의 정지·검정, 검정 dip 전환, 문서가 적은 정지 프레임(speed 0)"});
     Ok(v)
 }
 
@@ -441,6 +443,8 @@ pub fn describe() -> Value {
             "motionPresets": ["fade-up", "scale-in", "slide-left", "slide-right", "fade", "wipe-in"],
             "authoring": "문서를 쓰기 전에 authoring_guide(GET /authoring-guide)를 읽는다 — 쓰는 법과 값만 바꿔 쓰는 본보기 문서",
             "clipFit": ["cover", "contain"],
+            "clipSpeeds": "background.clip.speeds: [{from(장면 안 초), speed}] — from부터 그 배속으로 흐른다(첫 from 앞은 clip.speed). speed 0 = 그 시각 프레임을 멈춰 잡는 정지 프레임(그 위에 글자를 얹는다). 소재 소리는 audio 트랙이 따로 가져 속도 영향이 없다. 정지 프레임 구간은 결과 검사가 의도(intended)로 본다",
+            "softEdges": "transition.softness(wipe)·motion.softness(wipe-in): 0~1, 가장자리 띠의 폭(이동 길이 비율, 기본 0 = 직선). 도형(rect·rrect)·글자의 style.shadow {dx, dy, blur, color}: 그림자",
             "textAlign": ["left", "center", "right"],
             "sourceKinds": ["video", "audio"],
             "beatModes": ["auto", "grid", "onset"],
