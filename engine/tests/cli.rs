@@ -147,3 +147,148 @@ fn audio_track_needs_an_audio_stream() {
     assert_eq!(code, 2);
     assert!(problems(&v).contains("오디오 스트림이 없다"), "{v}");
 }
+
+/// 프레임 PNG 한 장을 뽑아 (x,y) 한 픽셀의 RGB를 돌려준다.
+fn pixel(png: &Path, x: u32, y: u32) -> (u8, u8, u8) {
+    let o = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(png).args(["-vf", &format!("crop=1:1:{x}:{y}"), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap();
+    (o.stdout[0], o.stdout[1], o.stdout[2])
+}
+
+/// 같은 문서로 같은 시각 프레임을 두 번 뽑아 바이트가 같은지 확인하고 PNG 경로를 돌려준다(프레임 해시 재현).
+fn frame_twice(d: &Path, doc: &Value, name: &str, at: &str) -> PathBuf {
+    let p = write(d, &format!("{name}.json"), doc);
+    let (a, b) = (d.join(format!("{name}-a.png")), d.join(format!("{name}-b.png")));
+    for out in [&a, &b] {
+        let (code, v, err) = run(d, &["frame", &p, "--at", at, "-o", &out.to_string_lossy()]);
+        assert_eq!(code, 0, "{name}: {v} {err}");
+    }
+    assert_eq!(std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap(), "{name}: 같은 프레임이어야 한다");
+    a
+}
+
+fn near(c: (u8, u8, u8), want: (u8, u8, u8), tol: i32) -> bool {
+    (c.0 as i32 - want.0 as i32).abs() <= tol && (c.1 as i32 - want.1 as i32).abs() <= tol && (c.2 as i32 - want.2 as i32).abs() <= tol
+}
+
+fn plain_scene(id: &str, bg: &str, transition: Value) -> Value {
+    let mut s = json!({"id": id, "seconds": 1.0, "background": {"color": bg}});
+    if !transition.is_null() {
+        s["transition"] = transition;
+    }
+    s
+}
+
+#[test]
+fn new_transitions_reproduce_and_show_expected_pixels() {
+    let d = workdir("trans");
+    // 빨강 1초 → 파랑 1초, 전환 0.5초(15프레임). 1.2333초는 전환 8번째 프레임(진행 0.5).
+    let case = |name: &str, tr: Value, at: &str| {
+        let doc = doc(json!({}), json!([plain_scene("a", "#ff0000", Value::Null), plain_scene("b", "#0000ff", tr)]));
+        let f = frame_twice(&d, &doc, name, at);
+        (pixel(&f, 10, 10), pixel(&f, 310, 10), pixel(&f, 10, 560), pixel(&f, 160, 284))
+    };
+    let (red, blue) = ((255, 0, 0), (0, 0, 255));
+    let (tl, tr_, _, _) = case("wipe-left", json!({"kind": "wipe", "seconds": 0.5}), "1.2333");
+    assert!(near(tl, red, 3) && near(tr_, blue, 3), "wipe left: {tl:?} {tr_:?}");
+    let (tl, tr_, _, _) = case("wipe-right", json!({"kind": "wipe", "seconds": 0.5, "direction": "right"}), "1.2333");
+    assert!(near(tl, blue, 3) && near(tr_, red, 3), "wipe right: {tl:?} {tr_:?}");
+    let (tl, _, bl, _) = case("slide-up", json!({"kind": "slide", "seconds": 0.5, "direction": "up"}), "1.2333");
+    assert!(near(tl, red, 3) && near(bl, blue, 3), "slide up: {tl:?} {bl:?}");
+    let (tl, tr_, _, _) = case("slide-left", json!({"kind": "slide", "seconds": 0.5}), "1.2333");
+    assert!(near(tl, red, 3) && near(tr_, blue, 3), "slide left: {tl:?} {tr_:?}");
+    let (_, _, _, c) = case("dip", json!({"kind": "dip", "seconds": 0.5}), "1.2333");
+    assert!(near(c, (0, 0, 0), 3), "dip black: {c:?}");
+    let (_, _, _, c) = case("dip-white", json!({"kind": "dip", "seconds": 0.5, "color": "#ffffff"}), "1.2333");
+    assert!(near(c, (255, 255, 255), 3), "dip white: {c:?}");
+    let (_, _, _, c) = case("zoom", json!({"kind": "zoom", "seconds": 0.5}), "1.2333");
+    assert!(c.0 > 60 && c.2 > 60, "zoom은 두 장면이 섞인다: {c:?}");
+    // 번쩍임: 첫 프레임에 초록이 짙게 얹히고 세기를 0.2로 낮추면 파랑이 남는다.
+    let (_, _, _, c) = case("flash-green", json!({"kind": "flash", "seconds": 0.5, "color": "#00ff00", "intensity": 1.0}), "1.0");
+    assert!(c.1 > 200, "flash green: {c:?}");
+    let (_, _, _, c) = case("flash-weak", json!({"kind": "flash", "seconds": 0.5, "intensity": 0.2}), "1.0");
+    assert!(c.2 > 200 && c.0 < 80, "약한 flash는 새 장면이 보인다: {c:?}");
+    // 지나간 뒤(전환 끝)에는 새 장면 그대로
+    let (_, _, _, c) = case("wipe-done", json!({"kind": "wipe", "seconds": 0.5}), "1.7");
+    assert!(near(c, blue, 3), "{c:?}");
+}
+
+#[test]
+fn shapes_images_flash_effect_and_wipe_in_text_reproduce() {
+    let d = workdir("elems");
+    // 반투명 마젠타 PNG(64x64)
+    let st = Command::new("ffmpeg").args(["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=#ff00ff@0.5:s=64x64,format=rgba", "-frames:v", "1"]).arg(d.join("logo.png")).status().unwrap();
+    assert!(st.success());
+    let els = json!([
+        {"id": "r", "kind": "shape", "shape": {"type": "rect", "fill": "#00ff00"}, "box": {"x": 20, "y": 20, "w": 100, "h": 100}},
+        {"id": "rr", "kind": "shape", "shape": {"type": "rrect", "radius": 40, "fill": "#00ff00"}, "box": {"x": 140, "y": 20, "w": 100, "h": 100}},
+        {"id": "g", "kind": "shape", "shape": {"type": "rect", "gradient": {"from": "#ff0000", "to": "#00ff00", "angle": 0}}, "box": {"x": 20, "y": 150, "w": 280, "h": 60}},
+        {"id": "ln", "kind": "shape", "shape": {"type": "line"}, "style": {"stroke": {"color": "#ffffff", "width": 8}}, "box": {"x": 20, "y": 250, "w": 280, "h": 100}},
+        {"id": "im", "kind": "image", "source": "logo", "box": {"x": 20, "y": 400, "w": 100, "h": 100}},
+        {"id": "imc", "kind": "image", "source": "logo", "fit": "cover", "box": {"x": 160, "y": 400, "w": 140, "h": 60}},
+        {"id": "wt", "kind": "text", "value": "가림막", "box": {"x": 10, "y": 500, "w": 300, "h": 60},
+            "style": {"font": "display", "size": 40, "color": "#ffffff", "align": "center"}, "motion": {"preset": "wipe-in", "duration": 0.5}}
+    ]);
+    let mut s = plain_scene("a", "#000000", Value::Null);
+    s["elements"] = els;
+    s["effects"] = json!([{"kind": "flash", "atSeconds": 0.5, "frames": 6, "color": "#ff0000", "intensity": 1.0}]);
+    let dc = doc(json!({"sources": {"clip": {"kind": "video", "path": "clip.mp4"}, "logo": {"kind": "image", "path": "logo.png"}}}), json!([s]));
+    let (code, v, _) = run(&d, &["validate", &write(&d, "v.json", &dc)]);
+    assert_eq!(code, 0, "{v}");
+    let late = frame_twice(&d, &dc, "late", "0.9");
+    assert!(near(pixel(&late, 70, 70), (0, 255, 0), 3), "rect");
+    assert!(near(pixel(&late, 141, 21), (0, 0, 0), 3), "둥근 모서리 바깥은 배경");
+    assert!(near(pixel(&late, 190, 70), (0, 255, 0), 3), "rrect 중앙");
+    let (gl, gr) = (pixel(&late, 22, 180), pixel(&late, 297, 180));
+    assert!(gl.0 > 230 && gl.1 < 25 && gr.1 > 230 && gr.0 < 25, "gradient {gl:?} {gr:?}");
+    assert!(near(pixel(&late, 160, 300), (255, 255, 255), 3), "line");
+    let im = pixel(&late, 70, 450);
+    assert!((100..160).contains(&(im.0 as i32)) && im.1 < 10 && (100..160).contains(&(im.2 as i32)), "반투명 PNG가 검정 위에 섞인다 {im:?}");
+    assert!(pixel(&late, 230, 430).0 > 100, "cover는 박스를 채운다");
+    assert!(near(pixel(&late, 230, 480), (0, 0, 0), 3), "cover는 박스 밖으로 안 나간다");
+    // 번쩍임: 0.5초 첫 프레임(15)에 빨강이 짙고 끝나면(0.9초) 걷혔다
+    let fl = frame_twice(&d, &dc, "flash", "0.5");
+    assert!(pixel(&fl, 300, 140).0 > 200, "flash red");
+    // 가림막 글자: 시작 직후엔 가려져 있고 끝나면 보인다
+    let early = frame_twice(&d, &dc, "early", "0.0");
+    let text_lit = |f: &Path| {
+        let o = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(f).args(["-vf", "crop=300:40:10:510", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap();
+        o.stdout.chunks(3).filter(|c| c[0] > 200).count()
+    };
+    assert_eq!(text_lit(&early), 0, "첫 프레임은 가림막으로 가려진다");
+    assert!(text_lit(&late) > 50, "끝나면 글자가 보인다");
+}
+
+#[test]
+fn bad_shapes_images_and_transitions_are_rejected() {
+    let d = workdir("badelem");
+    let mut s = plain_scene("a", "#000000", Value::Null);
+    s["elements"] = json!([
+        {"id": "i", "kind": "image", "source": "nope", "box": {"x": 0, "y": 0, "w": 10, "h": 10}},
+        {"id": "s", "kind": "shape", "box": {"x": 0, "y": 0, "w": 10, "h": 10}},
+        {"id": "l", "kind": "shape", "shape": {"type": "line"}, "box": {"x": 0, "y": 0, "w": 10, "h": 10}},
+        {"id": "c", "kind": "shape", "shape": {"type": "rect", "fill": "#zzzzzz"}, "box": {"x": 0, "y": 0, "w": 10, "h": 10}}
+    ]);
+    let b = plain_scene("b", "#000000", json!({"kind": "wipe", "seconds": 0.2, "direction": "sideways", "color": "#ffffff"}));
+    let p = write(&d, "bad.json", &doc(json!({}), json!([s, b])));
+    let (code, v, _) = run(&d, &["validate", &p]);
+    assert_eq!(code, 2);
+    let t = problems(&v);
+    for want in ["image 소재", "shape {type", "style.stroke", "색을 풀 수 없다", "left|right|up|down", "flash·dip에만"] {
+        assert!(t.contains(want), "{want} 없음: {t}");
+    }
+}
+
+#[test]
+fn on_beat_and_from_beat_together_wait_once() {
+    let d = workdir("onbeat");
+    let mut s = plain_scene("a", "#000000", Value::Null);
+    s["elements"] = json!([{"id": "t", "kind": "text", "value": "박자", "box": {"x": 10, "y": 200, "w": 300, "h": 100},
+        "style": {"font": "display", "size": 60, "color": "#ffffff", "align": "center"},
+        "motion": {"preset": "fade", "duration": 0.2, "onBeat": 2}, "visible": {"fromBeat": 2}}]);
+    let beats = json!({"track": 0, "mode": "grid", "times": [0.2, 0.4, 0.5, 0.8]});
+    let dc = doc(json!({"beats": beats, "audio": [{"source": "clip", "in": 0, "at": 0, "out": 1.0}]}), json!([s]));
+    // 박자 2번 = 0.5초에 등장해 0.2초 안에 다 나타난다 — 0.8초에는 보여야 한다(지연이 두 번 더해지면 1.0초에야 시작한다).
+    let f = frame_twice(&d, &dc, "ob", "0.8");
+    let o = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&f).args(["-vf", "crop=300:100:10:200", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap();
+    assert!(o.stdout.chunks(3).filter(|c| c[0] > 200).count() > 100);
+}

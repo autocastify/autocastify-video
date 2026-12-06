@@ -205,11 +205,34 @@
               "enum": [
                 "cut",
                 "fade",
-                "flash"
+                "flash",
+                "dip",
+                "wipe",
+                "slide",
+                "zoom"
               ]
             },
             "seconds": {
               "$ref": "#/$defs/seconds"
+            },
+            "color": {
+              "$ref": "#/$defs/color",
+              "description": "flash·dip가 지나가는 색(기본 flash 흰색·dip 검정)"
+            },
+            "intensity": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "flash 세기(기본 1)"
+            },
+            "direction": {
+              "enum": [
+                "left",
+                "right",
+                "up",
+                "down"
+              ],
+              "description": "wipe·slide에서 새 장면이 들어오는 움직임의 방향(기본 left)"
             }
           }
         },
@@ -347,6 +370,16 @@
               "atBeat": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "color": {
+                "$ref": "#/$defs/color",
+                "description": "flash 색(기본 흰색)"
+              },
+              "intensity": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "flash 세기(기본 0.9)"
               }
             },
             "oneOf": [
@@ -531,7 +564,8 @@
                 "scale-in",
                 "slide-left",
                 "slide-right",
-                "fade"
+                "fade",
+                "wipe-in"
               ]
             },
             "delay": {
@@ -572,6 +606,58 @@
         },
         "layer": {
           "type": "integer"
+        },
+        "shape": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "rect",
+                "rrect",
+                "line"
+              ]
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0,
+              "description": "rrect 모서리 반지름(px)"
+            },
+            "fill": {
+              "$ref": "#/$defs/color"
+            },
+            "gradient": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "from",
+                "to"
+              ],
+              "properties": {
+                "from": {
+                  "$ref": "#/$defs/color"
+                },
+                "to": {
+                  "$ref": "#/$defs/color"
+                },
+                "angle": {
+                  "type": "number",
+                  "description": "도. 0=왼→오른쪽, 90=위→아래"
+                }
+              }
+            }
+          },
+          "description": "kind: shape 전용. line은 박스 왼위→오른아래 대각선을 style.stroke로 그린다"
+        },
+        "fit": {
+          "enum": [
+            "contain",
+            "cover"
+          ],
+          "description": "kind: image 전용(기본 contain)"
         }
       }
     }

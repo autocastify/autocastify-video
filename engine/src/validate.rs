@@ -50,7 +50,7 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
     }
     let mut durations: std::collections::HashMap<String, f64> = Default::default();
     for (k, s) in &doc.sources {
-        let full = match media::resolve_source(&s.path, base) {
+        let full = match if s.kind == "image" { media::resolve_image(&s.path, base) } else { media::resolve_source(&s.path, base) } {
             Ok(f) => f,
             Err(e) => {
                 add(&mut p, format!("sources.{k}.path"), format!("소재를 가져오지 못했다: {e}"));
@@ -111,8 +111,28 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
             add(&mut p, format!("{sp}.seconds"), "0보다 커야 한다".into());
         }
         if let Some(t) = &s.transition {
-            if !["cut", "fade", "flash"].contains(&t.kind.as_str()) {
-                add(&mut p, format!("{sp}.transition.kind"), format!("cut|fade|flash만 가능: {}", t.kind));
+            if !["cut", "fade", "flash", "dip", "wipe", "slide", "zoom"].contains(&t.kind.as_str()) {
+                add(&mut p, format!("{sp}.transition.kind"), format!("cut|fade|flash|dip|wipe|slide|zoom만 가능: {}", t.kind));
+            }
+            if let Some(d) = &t.direction {
+                if !["left", "right", "up", "down"].contains(&d.as_str()) {
+                    add(&mut p, format!("{sp}.transition.direction"), "left|right|up|down".into());
+                } else if !["wipe", "slide"].contains(&t.kind.as_str()) {
+                    add(&mut p, format!("{sp}.transition.direction"), "direction은 wipe·slide에만 쓴다".into());
+                }
+            }
+            if let Some(c) = &t.color {
+                if doc.resolve_color(c).and_then(|x| parse_hex(&x)).is_none() {
+                    add(&mut p, format!("{sp}.transition.color"), format!("색을 풀 수 없다: {c}"));
+                }
+                if !["flash", "dip"].contains(&t.kind.as_str()) {
+                    add(&mut p, format!("{sp}.transition.color"), "color는 flash·dip에만 쓴다".into());
+                }
+            }
+            if let Some(i) = t.intensity {
+                if !(0.0..=1.0).contains(&i) || t.kind != "flash" {
+                    add(&mut p, format!("{sp}.transition.intensity"), "flash 전환에만 쓰고 0~1".into());
+                }
             }
             if t.seconds.unwrap_or(0.0) > s.seconds.unwrap_or(0.0) {
                 add(&mut p, format!("{sp}.transition.seconds"), "장면 길이보다 길 수 없다".into());
@@ -160,13 +180,80 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
             if !eids.insert(e.id.clone()) {
                 add(&mut p, format!("{ep}.id"), format!("장면 안에서 요소 id가 겹친다: {}", e.id));
             }
-            if e.kind != "text" {
-                add(&mut p, format!("{ep}.kind"), format!("v1 엔진은 text만 그린다(shape·image는 아직 미지원): {}", e.kind));
+            if !["text", "shape", "image"].contains(&e.kind.as_str()) {
+                add(&mut p, format!("{ep}.kind"), format!("text|shape|image만 가능: {}", e.kind));
                 continue;
             }
             let b = &e.bx;
+            if b.w <= 0.0 || b.h <= 0.0 {
+                add(&mut p, format!("{ep}.box"), "w·h는 0보다 커야 한다".into());
+            }
             if b.x < 0.0 || b.y < 0.0 || b.x + b.w > doc.width as f32 || b.y + b.h > doc.height as f32 {
                 add(&mut p, format!("{ep}.box"), "박스가 화면 밖이다".into());
+            }
+            if let Some(m) = &e.motion {
+                if !["fade-up", "scale-in", "slide-left", "slide-right", "fade", "wipe-in"].contains(&m.preset.as_str()) {
+                    add(&mut p, format!("{ep}.motion.preset"), format!("모르는 프리셋: {}", m.preset));
+                }
+                if m.stagger.is_some() && e.kind != "text" {
+                    add(&mut p, format!("{ep}.motion.stagger"), "stagger는 글자 요소에만 쓴다".into());
+                }
+            }
+            if e.kind != "text" {
+                let st = e.style.clone().unwrap_or_default();
+                let bad = |c: &str| doc.resolve_color(c).and_then(|x| parse_hex(&x)).is_none();
+                if let Some(s) = &st.stroke {
+                    if bad(&s.color) {
+                        add(&mut p, format!("{ep}.style.stroke.color"), format!("색을 풀 수 없다: {}", s.color));
+                    }
+                }
+                if e.value.is_some() || st.font.is_some() || st.size.is_some() || st.shadow.is_some() {
+                    add(&mut p, format!("{ep}.style"), "shape·image에는 글자 속성(value·font·size)과 shadow를 쓸 수 없다".into());
+                }
+                if e.kind == "image" {
+                    match e.source.as_ref().and_then(|k| doc.sources.get(k).map(|s| (k, s))) {
+                        None => add(&mut p, format!("{ep}.source"), "image 요소는 sources에 있는 image 소재를 source로 가리켜야 한다".into()),
+                        Some((_, src)) if src.kind != "image" => add(&mut p, format!("{ep}.source"), format!("image 소재가 아니다(kind: {})", src.kind)),
+                        _ => {}
+                    }
+                    if e.shape.is_some() {
+                        add(&mut p, format!("{ep}.shape"), "image 요소에는 shape를 쓸 수 없다".into());
+                    }
+                    if e.fit.as_deref().is_some_and(|f| f != "contain" && f != "cover") {
+                        add(&mut p, format!("{ep}.fit"), "contain|cover".into());
+                    }
+                } else {
+                    if e.source.is_some() || e.fit.is_some() {
+                        add(&mut p, format!("{ep}.source"), "shape 요소에는 source·fit을 쓸 수 없다".into());
+                    }
+                    match &e.shape {
+                        None => add(&mut p, format!("{ep}.shape"), "shape 요소에는 shape {type, fill|gradient}가 필요하다".into()),
+                        Some(sh) => {
+                            if !["rect", "rrect", "line"].contains(&sh.kind.as_str()) {
+                                add(&mut p, format!("{ep}.shape.type"), "rect|rrect|line".into());
+                            }
+                            if sh.kind == "line" {
+                                if st.stroke.is_none() {
+                                    add(&mut p, format!("{ep}.style.stroke"), "line은 style.stroke {color,width}로 그린다".into());
+                                }
+                            } else if sh.fill.is_none() && sh.gradient.is_none() && st.stroke.is_none() {
+                                add(&mut p, format!("{ep}.shape"), "fill·gradient·style.stroke 중 하나는 있어야 보인다".into());
+                            }
+                            if sh.radius.is_some() && sh.kind != "rrect" || sh.radius.is_some_and(|r| r < 0.0) {
+                                add(&mut p, format!("{ep}.shape.radius"), "radius는 rrect에만, 0 이상".into());
+                            }
+                            for (n, c) in [("fill", sh.fill.as_deref()), ("gradient.from", sh.gradient.as_ref().map(|g| g.from.as_str())), ("gradient.to", sh.gradient.as_ref().map(|g| g.to.as_str()))] {
+                                if c.is_some_and(bad) {
+                                    add(&mut p, format!("{ep}.shape.{n}"), format!("색을 풀 수 없다: {}", c.unwrap_or("")));
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if e.shape.is_some() || e.fit.is_some() {
+                add(&mut p, format!("{ep}.shape"), "text 요소에는 shape·fit을 쓸 수 없다".into());
             }
             let st = e.style.clone().unwrap_or_default();
             if let Some(c) = &st.color {
@@ -186,15 +273,16 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
                     }
                 }
             }
-            if let Some(m) = &e.motion {
-                if !["fade-up", "scale-in", "slide-left", "slide-right", "fade"].contains(&m.preset.as_str()) {
-                    add(&mut p, format!("{ep}.motion.preset"), format!("모르는 프리셋: {}", m.preset));
-                }
-            }
         }
         for (xi, ef) in s.effects.iter().enumerate() {
             if !["shake", "flash"].contains(&ef.kind.as_str()) {
                 add(&mut p, format!("{sp}.effects[{xi}].kind"), format!("shake|flash만 가능: {}", ef.kind));
+            }
+            if ef.color.as_ref().is_some_and(|c| doc.resolve_color(c).and_then(|x| parse_hex(&x)).is_none()) || (ef.color.is_some() || ef.intensity.is_some()) && ef.kind != "flash" {
+                add(&mut p, format!("{sp}.effects[{xi}].color"), "color·intensity는 flash에만 쓰고 색은 풀 수 있어야 한다".into());
+            }
+            if ef.intensity.is_some_and(|i| !(0.0..=1.0).contains(&i)) {
+                add(&mut p, format!("{sp}.effects[{xi}].intensity"), "0~1".into());
             }
             if ef.at_seconds.unwrap_or(0.0) > s.seconds.unwrap_or(0.0) {
                 add(&mut p, format!("{sp}.effects[{xi}].atSeconds"), "장면 길이를 넘는다".into());

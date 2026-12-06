@@ -181,3 +181,42 @@ pub fn resolve_source(path: &str, base: &std::path::Path) -> Result<std::path::P
     }
     Ok(file)
 }
+
+/// 이미지 소재를 PNG 파일로 돌려준다 — 로컬 PNG는 그대로, 그 밖(jpg·webp·원격 주소)은 ffmpeg가 한 장을 풀어 `~/.cache/video-engine/`에 PNG로 둔다.
+pub fn resolve_image(path: &str, base: &std::path::Path) -> Result<std::path::PathBuf> {
+    let remote = path.starts_with("http://") || path.starts_with("https://");
+    if !remote && path.to_ascii_lowercase().ends_with(".png") {
+        return Ok(base.join(path));
+    }
+    use std::hash::{Hash, Hasher};
+    let mut input = if remote { path.to_string() } else { base.join(path).to_string_lossy().to_string() };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    input.hash(&mut h);
+    let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".cache/video-engine");
+    std::fs::create_dir_all(&dir)?;
+    let file = dir.join(format!("{:016x}.png", h.finish()));
+    if !file.exists() {
+        let tmp = dir.join(format!("{:016x}.part.png", h.finish()));
+        // 정적 ffmpeg는 https를 직접 받다가 죽는 일이 있어(실측: segfault) 원격 주소는 curl로 먼저 받는다.
+        let raw = dir.join(format!("{:016x}.part.img", h.finish()));
+        if remote {
+            let st = Command::new("curl").args(["-fsSL", "--max-time", "30", "-o"]).arg(&raw).arg("--").arg(path).stdin(Stdio::null()).status().context("curl 실행 실패")?;
+            if !st.success() {
+                let _ = std::fs::remove_file(&raw);
+                bail!("이미지를 내려받지 못했다: {path}");
+            }
+            input = raw.to_string_lossy().to_string();
+        }
+        let st = Command::new("ffmpeg")
+            .args(["-y", "-v", "error", "-i", &input, "-frames:v", "1", &tmp.to_string_lossy()])
+            .stdin(Stdio::null())
+            .status()
+            .context("ffmpeg 이미지 풀기 실행 실패")?;
+        let _ = std::fs::remove_file(&raw);
+        if !st.success() {
+            bail!("이미지를 가져오지 못했다: {path}");
+        }
+        std::fs::rename(&tmp, &file)?;
+    }
+    Ok(file)
+}

@@ -167,6 +167,7 @@ pub fn prepare(mut doc: VideoDoc, base: &Path) -> Result<(VideoDoc, BeatReport),
         }
         for (ei, e) in s.elements.iter_mut().enumerate() {
             let ep = format!("{sp}.elements[{ei}]");
+            let used_on_beat = e.motion.as_ref().is_some_and(|m| m.on_beat.is_some() && m.delay.is_none());
             if let Some(m) = e.motion.as_mut() {
                 if let Some(b) = m.on_beat {
                     if m.delay.is_some() {
@@ -183,6 +184,13 @@ pub fn prepare(mut doc: VideoDoc, base: &Path) -> Result<(VideoDoc, BeatReport),
                     } else if let Some(x) = rel(b, format!("{ep}.visible.fromBeat"), &mut probs) {
                         v.from_seconds = Some(x);
                     }
+                }
+            }
+            // 모션 delay는 요소가 보이기 시작한 시각(visible.from) 기준이다. onBeat는 장면 시작 기준 시각으로 풀렸으니
+            // visible 시작을 빼서 둘을 함께 써도 박자에서 한 번만 기다리게 한다.
+            if used_on_beat {
+                if let (Some(m), Some(f)) = (e.motion.as_mut(), e.visible.as_ref().and_then(|v| v.from_seconds)) {
+                    m.delay = Some((m.delay.unwrap_or(0.0) - f).max(0.0));
                 }
             }
         }

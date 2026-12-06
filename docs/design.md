@@ -31,7 +31,7 @@ autocastify `DeclarativeVideo`(요소 ref·box·motion·프레임)를 출발점�
   "sources": { "game": { "kind": "video", "path": "assets/game.mp4" } },
   "scenes": [{
     "id": "s1", "seconds": 3.0,
-    "transition": { "kind": "fade", "seconds": 0.4 },           // cut | fade | flash
+    "transition": { "kind": "fade", "seconds": 0.4 },           // cut | fade | flash | dip | wipe | slide | zoom (§12)
     "background": {
       "clip": { "source": "game", "in": 12.0, "out": 15.0, "speed": 1.0,
                 "fit": "cover", "focus": { "x": 0.5, "y": 0.5 },
@@ -55,7 +55,7 @@ autocastify `DeclarativeVideo`(요소 ref·box·motion·프레임)를 출발점�
 - 구조 검사용 JSON Schema: `schema/videodoc.v1.schema.json`, 예시 문서: `examples/intro-first.json`(ajv로 통과·잘못된 프리셋 거절 확인함). 스키마는 언어와 무관한 계약이며 의미 검사(소재 존재·글리프·박스 범위)는 엔진이 한다.
 - v1 엔진 의미: 전환은 **장면 시작부**에서 앞 장면의 마지막 프레임과 섞는다(fade) 또는 흰 화면에서 걷힌다(flash) — 장면 길이 안에서 일어난다. `slide-left`는 오른쪽에서 들어와 왼쪽으로 멈추는 움직임. 서체는 `theme.font` 키마다 파일 하나(굵기 값은 아직 안 쓴다). 줌은 디코드한 프레임을 키우는 방식이라 큰 배율에서 화질이 떨어진다.
 - 좌표 단위는 문서 해상도의 픽셀, 시간은 초(검증 시 프레임으로 바꿔 반올림 규칙을 고정한다).
-- 요소 종류 첫 판: `text`·`shape`·`image`. 효과 첫 판: `shake`·`flash`·`grade`·`zoom`. 목록은 `docs/reference-techniques.md`가 소유한다.
+- 요소 종류: `text`·`shape`·`image`(3판에서 shape·image를 그린다, §12). 효과 첫 판: `shake`·`flash`·`grade`·`zoom`. 목록은 `docs/reference-techniques.md`가 소유한다.
 - 검증(렌더 전): JSON 스키마 · 소재 파일 존재·길이(`in/out` 범위) · 서체에 글리프가 있는지(한글) · 박스가 화면 안인지 · 장면 길이 합 = 전체 길이.
 
 ## 4. 엔진 구조
@@ -191,3 +191,37 @@ flowchart LR
 | 요소 주소 | `<장면 id>/<요소 id>` — 문서의 id에서 오므로 순서·시각·글자를 고쳐도 안 바뀐다. 장면 안 요소 id 중복은 검증이 거절한다 |
 | 시각별 요소 | 프레임 응답의 `elements[]`: 그 시각에 보이는 요소의 `x·y·w·h`(문서 해상도 픽셀, 요소의 `box` 그대로 — 모션 이동·글자 실제 폭은 반영하지 않는다) |
 | 판 | 등록한 문서에 판(1판·2판…)을 쌓는다. 되돌리기는 앞 판 내용을 새 판으로 한 번 더 쌓는다(이력은 지워지지 않는다). `revert`의 기본 대상은 최신 바로 앞 판 — 연달아 부르면 두 판 사이를 오간다 |
+
+## 12. 요소(도형·이미지)·전환·효과 확장 (3판)
+
+**고른 근거(2026-12-06 실물 계수):** 예고편 네 편(Silksong·Hades II·Sea of Stars·Hi-Fi RUSH, 각 앞 53초, 연동 API로 받음)의 프레임 통계(장면 점수·평균 밝기, 30fps로 줄여 잼)로 전환을 세고 2.5초 간격 접촉 시트를 눈으로 훑어 화면 위 요소를 셌다. 계수는 **거친 추정**이다(액션 장면의 큰 움직임이 「완만한 전환」으로 섞여 잡힌다):
+
+| 실물에서 센 것 | 횟수(네 편 합) | 이번 판 어휘 |
+|---|---|---|
+| 하드 컷 | 약 105 | 됨(1판) |
+| 완만한 전환(디졸브·와이프·밀기·줌 구분 불가) | 약 45(과대 추정) | `fade`(됨) + `wipe`·`slide`·`zoom` |
+| 검정으로 떨어졌다 나오는 전환 | 8 | `dip`(색 선택) |
+| 번쩍임(밝기 급등) | 7 | `flash` 전환·효과의 `color`·`intensity` |
+| 로고·등급 마크·타이틀 카드(이미지·큰 글자, 네 편 모두 첫·끝 장면) | 네 편 모두 | `image` 요소(투명 PNG·원격 주소) |
+| 대화창·자막 띠 같은 패널, 강조 띠 | Sea of Stars·Hi-Fi RUSH·Hades II | `shape` 요소(사각·둥근 사각·선·그라데이션) |
+| 글자가 가림막으로 열리며 등장 | 타이틀 카드 | `motion.preset: wipe-in`(글자·도형·이미지) |
+| 느린 재생·정지 구간 | 프레임 통계로 못 잼 | **이번 판 안 함** — 속도 키프레임은 디코더를 구간마다 다시 열어야 해 따로 설계한다 |
+
+문서 변경(스키마 `schema/videodoc.v1.schema.json`, 코드 `doc.rs`·`validate.rs`·`render.rs`):
+
+| 항목 | 뜻 |
+|---|---|
+| `element.kind: "shape"` + `shape` | `{type: rect\|rrect\|line, radius, fill, gradient: {from, to, angle}}`. 테두리는 `style.stroke`, 투명도 `style.opacity`. `line`은 박스 왼위→오른아래 대각선을 `style.stroke`로 그린다. 그라데이션 각도는 도(0=왼→오른쪽, 90=위→아래), `fill`보다 우선. 색은 `#rrggbbaa`(알파)·`$테마색` 가능 |
+| `element.kind: "image"` + `source` + `fit` | `sources.<이름>.kind: "image"`(PNG·JPG·WebP, 로컬 또는 http(s) 주소). `fit: contain`(기본)\|`cover`(박스 밖은 잘림). 원격·비PNG는 `~/.cache/video-engine/`에 PNG로 풀어 쓴다. **정적 ffmpeg가 https 주소를 받다 죽어(실측: segfault) 원격 이미지는 curl로 받고 ffmpeg는 변환만 한다.** 이미지는 PNG 디코드 후 박스에 이중 3차 보간으로 그린다 |
+| 도형·이미지 모션 | `motion.preset`: `fade`·`fade-up`·`scale-in`·`slide-left`·`slide-right`(투명도·이동·배율), `wipe-in`. `stagger`는 글자 전용 |
+| `motion.preset: wipe-in` | 요소를 한 장에 그려 두고 왼쪽에서 오른쪽으로 열리는 가림판으로 합성한다(글자·도형·이미지 공통) |
+| `transition.kind: dip` | 앞 장면이 `color`(기본 검정)로 잦아들었다가 새 장면이 그 색에서 나온다(전환 시간의 앞 절반·뒤 절반) |
+| `transition.kind: wipe`·`slide` + `direction` | `left`(기본)·`right`·`up`·`down` — 새 장면이 들어오는 움직임의 방향. wipe는 경계선이 쓸고 지나가며 새 장면이 드러나고, slide는 앞 장면을 밀어낸다. 이징은 ease-in-out |
+| `transition.kind: zoom` | 앞 장면은 1→1.6배로 확대되며 사라지고, 새 장면은 1.6배에서 제자리로 줄어들며 나타난다 |
+| `transition.kind: flash` + `color`·`intensity` | 새 장면 위에 색(기본 흰색)이 `intensity`(0~1, 기본 1)에서 걷힌다. `effects[].kind: flash`도 `color`·`intensity`(기본 0.9)를 받는다 |
+| 전환 공통 | 앞 장면의 **마지막 프레임**(고정)과 섞는다 — 앞 장면 소재는 전환 구간에서 계속 흐르지 않는다(1판부터의 규칙) |
+
+고친 기존 버그: `motion.onBeat`와 `visible.fromBeat`를 함께 쓰면(예고편 시험 문서가 그렇게 썼다) 모션 지연이 **두 번** 더해져 글자가 박자보다 늦게 나타났다. `motion.delay`는 요소가 보이기 시작한 시각(`visible.from`) 기준이므로, `onBeat`가 풀리는 장면 시작 기준 시각에서 `visible` 시작을 빼도록 했다(`resolve.rs`). 이 고침 전에 렌더한 예고편 시험 영상 두 편(2판)은 글자 등장이 그만큼 늦다.
+
+테스트(`engine/tests/cli.rs`): 새 전환 7종·flash 색·세기, 도형(사각·둥근 사각·그라데이션·선)·이미지(반투명 PNG·cover)·flash 효과·가림막 글자를 **같은 프레임 두 번이 바이트로 같은지**(해시 재현)와 **정해진 픽셀 색**으로 확인한다. 거절 문서·onBeat 지연도 확인한다. 한계: 가림판 가장자리는 부드럽지 않은 직선이고(wipe·wipe-in), 도형에는 그림자가 없다.
+

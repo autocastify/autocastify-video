@@ -94,8 +94,15 @@ pub struct Scene {
 #[derive(Deserialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Transition {
+    /// cut | fade | flash | dip | wipe | slide | zoom
     pub kind: String,
     pub seconds: Option<f64>,
+    /// flash·dip가 지나가는 색(기본: flash 흰색, dip 검정).
+    pub color: Option<String>,
+    /// flash 세기 0~1(기본 1).
+    pub intensity: Option<f32>,
+    /// wipe·slide의 방향(left|right|up|down, 기본 left) — 새 장면이 들어오는 움직임의 방향.
+    pub direction: Option<String>,
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -151,6 +158,9 @@ pub struct Effect {
     pub at_beat: Option<usize>,
     pub frames: Option<u32>,
     pub amplitude: Option<f32>,
+    /// flash 색(기본 흰색)과 세기 0~1(기본 0.9).
+    pub color: Option<String>,
+    pub intensity: Option<f32>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -160,11 +170,39 @@ pub struct Element {
     pub kind: String,
     pub value: Option<String>,
     pub source: Option<String>,
+    /// kind: shape일 때의 모양.
+    pub shape: Option<Shape>,
+    /// kind: image일 때 박스 안에 맞추는 방식(contain 기본 | cover).
+    pub fit: Option<String>,
     #[serde(rename = "box")]
     pub bx: BoxPx,
     pub style: Option<Style>,
     pub motion: Option<Motion>,
     pub visible: Option<Visible>,
+}
+
+/// 도형 — 박스를 채우는 사각·둥근 사각, 또는 박스 대각선의 선. 테두리는 `style.stroke`, 투명도는 `style.opacity`.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Shape {
+    /// rect | rrect | line
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// rrect의 모서리 반지름(px).
+    pub radius: Option<f32>,
+    /// 단색 채움.
+    pub fill: Option<String>,
+    /// 그라데이션 채움(`fill`보다 우선).
+    pub gradient: Option<Gradient>,
+}
+
+/// 두 색 사이 선형 그라데이션. `angle`은 도(0=왼→오른쪽, 90=위→아래).
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Gradient {
+    pub from: String,
+    pub to: String,
+    pub angle: Option<f32>,
 }
 
 #[derive(Deserialize, Debug, Clone)]

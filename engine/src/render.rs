@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
-use tiny_skia::{Color, FillRule, FilterQuality, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, PixmapRef, Rect, Transform};
+use tiny_skia::{Color, FillRule, FilterQuality, GradientStop, LineJoin, LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, PixmapRef, Point, Rect, Shader, SpreadMode, Transform};
 use tiny_skia::Stroke as SkStroke;
 
 /// 렌더 진행·취소 손잡이 — 서버 작업이 진행 프레임을 읽고 취소를 건다.
@@ -21,10 +21,42 @@ pub struct Renderer {
     base: PathBuf,
     /// (서체 이름, 굵기) → 서체. 가변 서체는 문서가 쓰는 굵기마다 한 벌씩 만든다.
     fonts: HashMap<(String, u32), FontArc>,
+    /// 소재 이름 → 이미지(image 요소가 쓰는 것만).
+    images: HashMap<String, Pixmap>,
 }
 
 fn ease_out(p: f32) -> f32 {
     1.0 - (1.0 - p.clamp(0.0, 1.0)).powi(3)
+}
+
+fn ease_in_out(p: f32) -> f32 {
+    let p = p.clamp(0.0, 1.0);
+    if p < 0.5 {
+        4.0 * p * p * p
+    } else {
+        1.0 - (-2.0 * p + 2.0).powi(3) / 2.0
+    }
+}
+
+/// 박스 `(x,y,w,h)`의 모서리를 `r`만큼 둥글린 경로.
+fn rrect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+    let r = r.clamp(0.0, w.min(h) / 2.0);
+    if r <= 0.0 {
+        return PathBuilder::from_rect(Rect::from_xywh(x, y, w, h)?).into();
+    }
+    let k = r * 0.5523;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    pb.finish()
 }
 
 fn color(doc: &VideoDoc, c: &str, alpha: f32) -> Color {
@@ -148,7 +180,7 @@ impl Renderer {
         let mut fonts = HashMap::new();
         let mut used: std::collections::BTreeSet<(String, u32)> = Default::default();
         for sc in &doc.scenes {
-            for e in &sc.elements {
+            for e in sc.elements.iter().filter(|e| e.kind == "text") {
                 if let Some(st) = &e.style {
                     used.insert((st.font.clone().unwrap_or_else(|| "display".into()), st.weight.unwrap_or(400)));
                 }
@@ -163,7 +195,20 @@ impl Renderer {
                 fonts.insert((k.clone(), *w), FontArc::new(font));
             }
         }
-        Ok(Renderer { doc, base: base.to_path_buf(), fonts })
+        let mut images = HashMap::new();
+        for sc in &doc.scenes {
+            for e in sc.elements.iter().filter(|e| e.kind == "image") {
+                let key = e.source.clone().unwrap_or_default();
+                if images.contains_key(&key) {
+                    continue;
+                }
+                let src = doc.sources.get(&key).with_context(|| format!("이미지 소재 {key}"))?;
+                let file = crate::media::resolve_image(&src.path, base)?;
+                let pm = Pixmap::load_png(&file).map_err(|e| anyhow::anyhow!("이미지 {}를 읽지 못했다: {e}", src.path))?;
+                images.insert(key, pm);
+            }
+        }
+        Ok(Renderer { doc, base: base.to_path_buf(), fonts, images })
     }
 
     fn clip_decoder(&self, c: &Clip, start_frame: u32) -> Result<Decoder> {
@@ -202,6 +247,7 @@ impl Renderer {
         }
         // 효과
         let mut flash = 0.0f32;
+        let mut flash_rgb = (255u8, 255u8, 255u8);
         let (mut sx, mut sy, mut shake_amp) = (0.0f32, 0.0f32, 0.0f32);
         for ef in &scene.effects {
             let start = (ef.at_seconds.unwrap_or(0.0) * fps).round() as u32;
@@ -209,7 +255,13 @@ impl Renderer {
             if n >= start && n < start + len {
                 let k = (n - start) as f32;
                 match ef.kind.as_str() {
-                    "flash" => flash = flash.max((1.0 - k / len as f32) * 0.9),
+                    "flash" => {
+                        let v = (1.0 - k / len as f32) * ef.intensity.unwrap_or(0.9).clamp(0.0, 1.0);
+                        if v >= flash {
+                            flash = v;
+                            flash_rgb = ef.color.as_ref().and_then(|c| self.doc.resolve_color(c)).and_then(|c| parse_hex(&c)).map_or((255, 255, 255), |(r, g, b, _)| (r, g, b));
+                        }
+                    }
                     _ => {
                         let amp = ef.amplitude.unwrap_or(8.0) * (1.0 - k / len as f32);
                         // 결정적 의사 난수(프레임 번호만으로 정해진다)
@@ -230,16 +282,13 @@ impl Renderer {
         }
         if flash > 0.0 {
             let mut p = Paint::default();
-            p.set_color_rgba8(255, 255, 255, (flash * 255.0) as u8);
+            p.set_color_rgba8(flash_rgb.0, flash_rgb.1, flash_rgb.2, (flash * 255.0) as u8);
             pm.fill_rect(Rect::from_xywh(0.0, 0.0, w as f32, h as f32).unwrap(), &p, Transform::identity(), None);
         }
         pm
     }
 
     fn draw_element(&self, pm: &mut Pixmap, e: &Element, t: f64) {
-        let st = e.style.clone().unwrap_or_default();
-        let font = &self.fonts[&(st.font.clone().unwrap_or_else(|| "display".into()), st.weight.unwrap_or(400))];
-        let size = st.size.unwrap_or(64.0);
         let from = e.visible.as_ref().and_then(|v| v.from_seconds).unwrap_or(0.0);
         if t < from {
             return;
@@ -249,6 +298,131 @@ impl Renderer {
                 return;
             }
         }
+        // 가림막 등장(wipe-in): 요소를 한 장에 그린 뒤 왼쪽에서 오른쪽으로 열리는 가림판으로 합성한다.
+        if let Some(m) = e.motion.as_ref().filter(|m| m.preset == "wipe-in") {
+            let prog = ease_out(((t - from - m.delay.unwrap_or(0.0)) / m.duration.unwrap_or(0.5).max(1e-3)) as f32);
+            if prog <= 0.0 {
+                return;
+            }
+            let (w, h) = (pm.width(), pm.height());
+            let mut layer = Pixmap::new(w, h).unwrap();
+            self.draw_body(&mut layer, e, t, from, true);
+            let margin = (e.bx.h * 0.5).max(60.0);
+            let (x0, ww) = (e.bx.x - margin, (e.bx.w + 2.0 * margin) * prog);
+            if let (Some(r), Some(mut mask)) = (Rect::from_xywh(x0.max(0.0), 0.0, (ww - (x0.max(0.0) - x0)).max(0.5), h as f32), Mask::new(w, h)) {
+                mask.fill_path(&PathBuilder::from_rect(r), FillRule::Winding, false, Transform::identity());
+                pm.draw_pixmap(0, 0, layer.as_ref(), &PixmapPaint::default(), Transform::identity(), Some(&mask));
+            }
+            return;
+        }
+        self.draw_body(pm, e, t, from, false);
+    }
+
+    fn draw_body(&self, pm: &mut Pixmap, e: &Element, t: f64, from: f64, full: bool) {
+        match e.kind.as_str() {
+            "shape" => self.draw_shape(pm, e, t, from, full),
+            "image" => self.draw_image(pm, e, t, from, full),
+            _ => self.draw_text(pm, e, t, from, full),
+        }
+    }
+
+    /// 글자 아닌 요소의 모션 → (투명도 곱, dx, dy, 배율). `full`이면 모션 없이 완성 상태.
+    fn box_motion(e: &Element, t: f64, from: f64, full: bool) -> (f32, f32, f32, f32) {
+        let Some(m) = e.motion.as_ref().filter(|_| !full) else { return (1.0, 0.0, 0.0, 1.0) };
+        let p = ease_out(((t - from - m.delay.unwrap_or(0.0)) / m.duration.unwrap_or(0.5).max(1e-3)) as f32);
+        match m.preset.as_str() {
+            "fade-up" => (p, 0.0, (1.0 - p) * 40.0, 1.0),
+            "scale-in" => (p, 0.0, 0.0, 0.6 + 0.4 * p),
+            "slide-left" => (p, (1.0 - p) * 160.0, 0.0, 1.0),
+            "slide-right" => (p, -(1.0 - p) * 160.0, 0.0, 1.0),
+            "fade" => (p, 0.0, 0.0, 1.0),
+            _ => (1.0, 0.0, 0.0, 1.0),
+        }
+    }
+
+    fn draw_shape(&self, pm: &mut Pixmap, e: &Element, t: f64, from: f64, full: bool) {
+        let Some(sh) = &e.shape else { return };
+        let st = e.style.clone().unwrap_or_default();
+        let (ma, dx, dy, sc) = Self::box_motion(e, t, from, full);
+        let alpha = ma * st.opacity.unwrap_or(1.0);
+        if alpha <= 0.0 {
+            return;
+        }
+        let b = &e.bx;
+        let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+        let tr = Transform::from_translate(-cx, -cy).post_scale(sc, sc).post_translate(cx + dx, cy + dy);
+        if sh.kind == "line" {
+            if let Some(s) = &st.stroke {
+                let mut pb = PathBuilder::new();
+                pb.move_to(b.x, b.y);
+                pb.line_to(b.x + b.w, b.y + b.h);
+                let mut p = Paint::default();
+                p.set_color(color(&self.doc, &s.color, alpha));
+                p.anti_alias = true;
+                if let Some(path) = pb.finish() {
+                    pm.stroke_path(&path, &p, &SkStroke { width: s.width.max(0.5), line_cap: tiny_skia::LineCap::Round, ..Default::default() }, tr, None);
+                }
+            }
+            return;
+        }
+        let Some(path) = rrect_path(b.x, b.y, b.w, b.h, if sh.kind == "rrect" { sh.radius.unwrap_or(16.0) } else { 0.0 }) else { return };
+        let mut p = Paint::default();
+        p.anti_alias = true;
+        if let Some(g) = &sh.gradient {
+            let th = g.angle.unwrap_or(0.0).to_radians();
+            let half = (b.w * th.cos().abs() + b.h * th.sin().abs()) / 2.0;
+            let (ux, uy) = (th.cos(), th.sin());
+            let stops = vec![GradientStop::new(0.0, color(&self.doc, &g.from, alpha)), GradientStop::new(1.0, color(&self.doc, &g.to, alpha))];
+            if let Some(sd) = LinearGradient::new(Point::from_xy(cx - ux * half, cy - uy * half), Point::from_xy(cx + ux * half, cy + uy * half), stops, SpreadMode::Pad, Transform::identity()) {
+                p.shader = sd;
+                pm.fill_path(&path, &p, FillRule::Winding, tr, None);
+            }
+        } else if let Some(f) = &sh.fill {
+            p.shader = Shader::SolidColor(color(&self.doc, f, alpha));
+            pm.fill_path(&path, &p, FillRule::Winding, tr, None);
+        }
+        if let Some(s) = &st.stroke {
+            if s.width > 0.0 {
+                let mut sp = Paint::default();
+                sp.set_color(color(&self.doc, &s.color, alpha));
+                sp.anti_alias = true;
+                pm.stroke_path(&path, &sp, &SkStroke { width: s.width, line_join: LineJoin::Round, ..Default::default() }, tr, None);
+            }
+        }
+    }
+
+    fn draw_image(&self, pm: &mut Pixmap, e: &Element, t: f64, from: f64, full: bool) {
+        let Some(img) = e.source.as_ref().and_then(|k| self.images.get(k)) else { return };
+        let st = e.style.clone().unwrap_or_default();
+        let (ma, dx, dy, sc) = Self::box_motion(e, t, from, full);
+        let alpha = ma * st.opacity.unwrap_or(1.0);
+        if alpha <= 0.0 {
+            return;
+        }
+        let b = &e.bx;
+        let (iw, ih) = (img.width() as f32, img.height() as f32);
+        let cover = e.fit.as_deref() == Some("cover");
+        let k = if cover { (b.w / iw).max(b.h / ih) } else { (b.w / iw).min(b.h / ih) };
+        let (ox, oy) = (b.x + (b.w - iw * k) / 2.0, b.y + (b.h - ih * k) / 2.0);
+        let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+        let world = Transform::from_translate(-cx, -cy).post_scale(sc, sc).post_translate(cx + dx, cy + dy);
+        let tr = Transform::from_scale(k, k).post_translate(ox, oy).post_concat(world);
+        let mask = if cover {
+            Mask::new(pm.width(), pm.height()).and_then(|mut m| {
+                m.fill_path(&PathBuilder::from_rect(Rect::from_xywh(b.x, b.y, b.w, b.h)?), FillRule::Winding, true, world);
+                Some(m)
+            })
+        } else {
+            None
+        };
+        let paint = PixmapPaint { opacity: alpha, quality: FilterQuality::Bicubic, ..Default::default() };
+        pm.draw_pixmap(0, 0, img.as_ref(), &paint, tr, mask.as_ref());
+    }
+
+    fn draw_text(&self, pm: &mut Pixmap, e: &Element, t: f64, from: f64, full: bool) {
+        let st = e.style.clone().unwrap_or_default();
+        let font = &self.fonts[&(st.font.clone().unwrap_or_else(|| "display".into()), st.weight.unwrap_or(400))];
+        let size = st.size.unwrap_or(64.0);
         let text = e.value.clone().unwrap_or_default();
         let lines = wrap(font, &text, size, e.bx.w);
         let lh = size * st.line_height.unwrap_or(1.25);
@@ -278,7 +452,7 @@ impl Renderer {
                 let a = advance(font, ch, size);
                 let (delay, dur, per_char) = e.motion.as_ref().map_or((0.0, 0.0, false), |m| (m.delay.unwrap_or(0.0), m.duration.unwrap_or(0.5), m.stagger.as_deref() == Some("char")));
                 let d = delay + if per_char { idx as f64 * 0.04 } else { 0.0 };
-                let prog = if e.motion.is_none() { 1.0 } else { ease_out(((t - from - d) / dur.max(1e-3)) as f32) };
+                let prog = if e.motion.is_none() || full { 1.0 } else { ease_out(((t - from - d) / dur.max(1e-3)) as f32) };
                 if !ch.is_whitespace() {
                     if let Some(path) = glyph_path(font, ch, size) {
                         gl.push(G { path, cx: a / 2.0, cy: -size * 0.35, x, y, e: prog });
@@ -347,7 +521,7 @@ impl Renderer {
         }
     }
 
-    /// 전환(장면 시작부) 적용.
+    /// 전환(장면 시작부) 적용. 앞 장면의 마지막 프레임(`prev`)과 새 장면 프레임(`cur`)을 섞는다.
     fn transition(&self, si: usize, n: u32, cur: Pixmap, prev: impl FnOnce() -> Option<Pixmap>) -> Pixmap {
         let sc = &self.doc.scenes[si];
         let Some(tr) = &sc.transition else { return cur };
@@ -356,18 +530,79 @@ impl Renderer {
             return cur;
         }
         let a = (n as f32 + 1.0) / (tf as f32 + 1.0);
+        let (w, h) = (self.doc.width, self.doc.height);
+        let full = Rect::from_xywh(0.0, 0.0, w as f32, h as f32).unwrap();
+        let rgb = |c: Option<&String>, def: (u8, u8, u8)| c.and_then(|c| self.doc.resolve_color(c)).and_then(|c| parse_hex(&c)).map_or(def, |(r, g, b, _)| (r, g, b));
         let mut out = cur;
-        if tr.kind == "fade" {
-            if let Some(pv) = prev() {
-                let d = out.data_mut();
-                for (o, p) in d.iter_mut().zip(pv.data()) {
-                    *o = (*p as f32 * (1.0 - a) + *o as f32 * a).round() as u8;
+        match tr.kind.as_str() {
+            "fade" => {
+                if let Some(pv) = prev() {
+                    let d = out.data_mut();
+                    for (o, p) in d.iter_mut().zip(pv.data()) {
+                        *o = (*p as f32 * (1.0 - a) + *o as f32 * a).round() as u8;
+                    }
                 }
             }
-        } else {
-            let mut p = Paint::default();
-            p.set_color_rgba8(255, 255, 255, ((1.0 - a) * 255.0) as u8);
-            out.fill_rect(Rect::from_xywh(0.0, 0.0, self.doc.width as f32, self.doc.height as f32).unwrap(), &p, Transform::identity(), None);
+            "dip" => {
+                // 앞 장면이 색으로 잦아들었다가 새 장면이 그 색에서 나온다.
+                let Some(pv) = prev() else { return out };
+                let c = rgb(tr.color.as_ref(), (0, 0, 0));
+                let (mut base, k) = if a < 0.5 { (pv, a * 2.0) } else { (out, (1.0 - a) * 2.0) };
+                let mut p = Paint::default();
+                p.set_color_rgba8(c.0, c.1, c.2, (k * 255.0).round() as u8);
+                base.fill_rect(full, &p, Transform::identity(), None);
+                out = base;
+            }
+            "wipe" | "slide" | "zoom" => {
+                let Some(pv) = prev() else { return out };
+                let e = ease_in_out(a);
+                let (fw, fh) = (w as f32, h as f32);
+                let dir = tr.direction.as_deref().unwrap_or("left");
+                let mut res = Pixmap::new(w, h).unwrap();
+                let plain = PixmapPaint::default();
+                match tr.kind.as_str() {
+                    "wipe" => {
+                        res.draw_pixmap(0, 0, pv.as_ref(), &plain, Transform::identity(), None);
+                        let r = match dir {
+                            "right" => Rect::from_xywh(0.0, 0.0, (fw * e).max(0.5), fh),
+                            "up" => Rect::from_xywh(0.0, fh * (1.0 - e), fw, (fh * e).max(0.5)),
+                            "down" => Rect::from_xywh(0.0, 0.0, fw, (fh * e).max(0.5)),
+                            _ => Rect::from_xywh(fw * (1.0 - e), 0.0, (fw * e).max(0.5), fh),
+                        };
+                        if let (Some(r), Some(mut m)) = (r, Mask::new(w, h)) {
+                            m.fill_path(&PathBuilder::from_rect(r), FillRule::Winding, false, Transform::identity());
+                            res.draw_pixmap(0, 0, out.as_ref(), &plain, Transform::identity(), Some(&m));
+                        }
+                    }
+                    "slide" => {
+                        let (px, py, cx, cy) = match dir {
+                            "right" => (e * fw, 0.0, -(1.0 - e) * fw, 0.0),
+                            "up" => (0.0, e * fh, 0.0, -(1.0 - e) * fh),
+                            "down" => (0.0, -e * fh, 0.0, (1.0 - e) * fh),
+                            _ => (-e * fw, 0.0, (1.0 - e) * fw, 0.0),
+                        };
+                        // 방향은 새 장면이 들어오는 움직임이다: left면 오른쪽에서 들어와 왼쪽으로 민다. up/down은 y 부호를 뒤집어 맞춘다.
+                        let (py, cy) = if dir == "up" || dir == "down" { (-py, -cy) } else { (py, cy) };
+                        res.draw_pixmap(px.round() as i32, py.round() as i32, pv.as_ref(), &plain, Transform::identity(), None);
+                        res.draw_pixmap(cx.round() as i32, cy.round() as i32, out.as_ref(), &plain, Transform::identity(), None);
+                    }
+                    _ => {
+                        // 줌 크로스: 앞 장면은 확대되며 사라지고 새 장면은 크게 시작해 제자리로 줄어든다.
+                        let at = |s: f32| Transform::from_translate(-fw / 2.0, -fh / 2.0).post_scale(s, s).post_translate(fw / 2.0, fh / 2.0);
+                        let q = |op: f32| PixmapPaint { opacity: op, quality: FilterQuality::Bilinear, ..Default::default() };
+                        res.draw_pixmap(0, 0, pv.as_ref(), &q(1.0), at(1.0 + 0.6 * e), None);
+                        res.draw_pixmap(0, 0, out.as_ref(), &q(e), at(1.6 - 0.6 * e), None);
+                    }
+                }
+                out = res;
+            }
+            _ => {
+                // flash: 새 장면 위에 색이 얹혔다가 걷힌다.
+                let c = rgb(tr.color.as_ref(), (255, 255, 255));
+                let mut p = Paint::default();
+                p.set_color_rgba8(c.0, c.1, c.2, ((1.0 - a) * tr.intensity.unwrap_or(1.0).clamp(0.0, 1.0) * 255.0) as u8);
+                out.fill_rect(full, &p, Transform::identity(), None);
+            }
         }
         out
     }

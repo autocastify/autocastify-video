@@ -5,7 +5,7 @@ JSON 장면 문서 하나에서 게임 소개 영상 수준의 MP4를 화면 없
 - 설계: [docs/design.md](docs/design.md) — 표면 표는 §6, Remotion과의 차이는 §6.1, 설정·타임라인·판은 §11
 - 기준 영상 기법 표(완료 기준): [docs/reference-techniques.md](docs/reference-techniques.md)
 - 작업 계획: [docs/tasks/README.md](docs/tasks/README.md)
-- 문서 스키마: [schema/videodoc.v1.schema.json](schema/videodoc.v1.schema.json) · 예시 [examples/intro-first.json](examples/intro-first.json)
+- 문서 스키마: [schema/videodoc.v1.schema.json](schema/videodoc.v1.schema.json) · 예시 [examples/intro-first.json](examples/intro-first.json) · 도형·이미지·전환 [examples/game-intro-elements.json](examples/game-intro-elements.json)
 
 ## 빌드
 
