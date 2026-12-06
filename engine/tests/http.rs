@@ -73,6 +73,10 @@ fn fake_storage() -> (u16, Uploads) {
 }
 
 fn start(name: &str, storage_port: u16) -> Server {
+    start_with(name, storage_port, 1)
+}
+
+fn start_with(name: &str, storage_port: u16, integration_port: u16) -> Server {
     let dir = std::env::temp_dir().join(format!("video-engine-http-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let ok = Command::new("ffmpeg")
@@ -87,7 +91,7 @@ fn start(name: &str, storage_port: u16) -> Server {
         .arg("--data")
         .arg(dir.join("data"))
         .env("AUTOCAST_STORAGE_URL", format!("http://127.0.0.1:{storage_port}"))
-        .env("AUTOCAST_INTEGRATION_URL", "http://127.0.0.1:1")
+        .env("AUTOCAST_INTEGRATION_URL", format!("http://127.0.0.1:{integration_port}"))
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -521,18 +525,146 @@ fn authoring_guide_example_validates_and_renders() {
     assert!(g["guide"].as_str().unwrap().contains("cover"));
     let mut text = g["example"].to_string();
     let fill = g["exampleFill"].as_str().unwrap();
-    assert!(["__GAME_NAME__", "__CLIP_URL__", "__BANNER_IMAGE_URL__"].iter().all(|k| fill.contains(k) && text.contains(k)));
+    assert!(["__GAME_NAME__", "__CLIP_URL__", "__LOGO_URL__", "__SHOT1_URL__", "__SHOT2_URL__"].iter().all(|k| fill.contains(k) && text.contains(k)));
     let ok = Command::new("ffmpeg").args(["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=#3366ff:s=96x54,format=rgba", "-frames:v", "1"]).arg(sv.dir.join("banner.png")).status().unwrap();
     assert!(ok.success());
-    text = text.replace("__GAME_NAME__", "시험 게임").replace("__CLIP_URL__", "clip.mp4").replace("__BANNER_IMAGE_URL__", "banner.png");
+    text = text.replace("__GAME_NAME__", "시험 게임").replace("__CLIP_URL__", "clip.mp4").replace("__LOGO_URL__", "banner.png").replace("__SHOT1_URL__", "banner.png").replace("__SHOT2_URL__", "banner.png");
     let mut doc: Value = serde_json::from_str(&text).unwrap();
     // 시험 소재는 4초 사인파라 박자가 없다 — 박자 시각과 소리 길이만 소재에 맞춘다(안내가 일러 준 바꿀 값).
     doc["theme"]["font"]["display"] = json!(font());
     doc["audio"][0]["out"] = json!(4.0);
     doc["beats"] = json!({"track": 0, "mode": "grid", "times": (1..=40).map(|i| i as f64 * 0.1).collect::<Vec<_>>()});
+    // 시험 소재의 박자 간격(0.1초)은 장면을 0.3~0.8초로 만든다 — 본보기의 속도 구간(장면 1초 이상 가정)은 시험에서 뺀다(속도 구간은 cli 테스트가 따로 본다).
+    for sc in doc["scenes"].as_array_mut().unwrap() {
+        if let Some(c) = sc["background"]["clip"].as_object_mut() {
+            c.remove("speeds");
+        }
+    }
     let (s, v) = api(&sv, "POST", "/validations", Some(&json!({"document": doc})));
     assert_eq!(s, 200, "{v}");
     assert_eq!(v["ok"], json!(true), "{v}");
     let (_, r) = api(&sv, "POST", "/renders", Some(&json!({"document": doc, "quality": "preview"})));
     wait_done(&sv, r["id"].as_str().unwrap());
+}
+
+/// 가짜 연동 앱 — `POST /integration/apis/game-assets/lookup`에 로고·스크린샷 주소를 돌려주고 그 그림 파일도 직접 서빙한다.
+/// 받은 요청 본문은 `reqs`에 쌓는다. `status`가 FOUND가 아닐 때를 위해 `found`로 갈음한다.
+fn fake_integration(png: Vec<u8>, found: bool) -> (u16, Arc<Mutex<Vec<Value>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![]));
+    let r2 = reqs.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut w = s;
+            let mut first = String::new();
+            r.read_line(&mut first).unwrap();
+            let mut len = 0usize;
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                if h.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0u8; len];
+            r.read_exact(&mut body).unwrap();
+            let path = first.split_whitespace().nth(1).unwrap().to_string();
+            if first.starts_with("GET /img/") {
+                let _ = write!(w, "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", png.len());
+                let _ = w.write_all(&png);
+                continue;
+            }
+            let (status, resp) = if first.starts_with("POST") && path == "/integration/apis/game-assets/lookup" {
+                r2.lock().unwrap().push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                let base = format!("http://127.0.0.1:{port}/img");
+                let asset = |kind: &str, name: &str, alpha: bool| json!({"kind": kind, "url": format!("{base}/{name}.png"), "fileId": name, "objectKey": format!("steam/1/{name}.png"), "sourceUrl": "https://example.invalid/x", "mime": "image/png", "bytes": 1, "width": 96, "height": 54, "hasAlpha": alpha});
+                if found {
+                    (200, json!({"status": "FOUND", "source": "steam", "appid": "1", "name": "시험 게임", "logo": asset("logo", "logo", true), "banner": asset("banner", "banner", false),
+                        "screenshots": [asset("screenshot", "shot-1", false), asset("screenshot", "shot-2", false)], "colors": ["#3366ff"], "missing": [], "cached": false, "notice": "시험"}))
+                } else {
+                    (200, json!({"status": "NOT_FOUND", "source": "steam", "screenshots": [], "colors": [], "missing": [], "cached": false, "notice": "시험"}))
+                }
+            } else {
+                (404, json!({"statusCode": 404}))
+            };
+            let b = resp.to_string();
+            let _ = write!(w, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len());
+        }
+    });
+    (port, reqs)
+}
+
+/// MCP find_game_assets → 돌아온 주소(로고·스크린샷)로 본보기 문서를 채워 validate·렌더까지 — 소재 찾기가 문서 쓰기와 이어진다.
+#[test]
+fn find_game_assets_over_mcp_feeds_a_document_that_renders() {
+    let d = std::env::temp_dir().join(format!("video-engine-assets-png-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let ok = Command::new("ffmpeg").args(["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=#ff00ff@0.6:s=96x54,format=rgba", "-frames:v", "1"]).arg(d.join("a.png")).status().unwrap();
+    assert!(ok.success());
+    let (ip, reqs) = fake_integration(std::fs::read(d.join("a.png")).unwrap(), true);
+    let sv = start_with("assets", 1, ip);
+    let call = |id: u32, name: &str, args: Value| -> Value {
+        let (s, b, _) = http(sv.mcp, "POST", "/mcp", Some(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": args}})), &[]);
+        assert_eq!(s, 200);
+        serde_json::from_slice::<Value>(&b).unwrap()["result"].clone()
+    };
+    // 도구 목록에 있고 설명이 쓰는 법을 말한다
+    let (_, b, _) = http(sv.mcp, "POST", "/mcp", Some(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})), &[]);
+    let list: Value = serde_json::from_slice(&b).unwrap();
+    let t = list["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "find_game_assets").expect("find_game_assets 도구");
+    assert!(t["description"].as_str().unwrap().contains("hasAlpha"));
+    // 찾기: 인자가 연동 앱 계약대로 간다(appid·screenshotLimit), 결과는 그대로 온다
+    let r = call(2, "find_game_assets", json!({"appid": "1145350", "screenshotLimit": 2}));
+    assert!(r["isError"].is_null(), "{r}");
+    let found: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(found["status"], json!("FOUND"));
+    assert_eq!(reqs.lock().unwrap()[0], json!({"appid": "1145350", "screenshotLimit": 2}));
+    let url = |v: &Value| v["url"].as_str().unwrap().to_string();
+    let (logo, s1, s2) = (url(&found["logo"]), url(&found["screenshots"][0]), url(&found["screenshots"][1]));
+    assert_eq!(found["logo"]["hasAlpha"], json!(true));
+    // HTTP 경로도 같은 도구다
+    let (s, v) = api(&sv, "POST", "/game-assets/lookup", Some(&json!({"name": "시험 게임"})));
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(reqs.lock().unwrap()[1], json!({"name": "시험 게임"}));
+    // 돌아온 주소로 본보기 문서를 채워 검증·렌더한다
+    let (_, g) = api(&sv, "GET", "/authoring-guide", None);
+    let text = g["example"].to_string().replace("__GAME_NAME__", "시험 게임").replace("__CLIP_URL__", "clip.mp4").replace("__LOGO_URL__", &logo).replace("__SHOT1_URL__", &s1).replace("__SHOT2_URL__", &s2);
+    let mut doc: Value = serde_json::from_str(&text).unwrap();
+    doc["theme"]["font"]["display"] = json!(font());
+    doc["audio"][0]["out"] = json!(4.0);
+    doc["beats"] = json!({"track": 0, "mode": "grid", "times": (1..=40).map(|i| i as f64 * 0.1).collect::<Vec<_>>()});
+    // 시험 소재의 박자 간격(0.1초)은 장면을 0.3~0.8초로 만든다 — 본보기의 속도 구간(장면 1초 이상 가정)은 시험에서 뺀다(속도 구간은 cli 테스트가 따로 본다).
+    for sc in doc["scenes"].as_array_mut().unwrap() {
+        if let Some(c) = sc["background"]["clip"].as_object_mut() {
+            c.remove("speeds");
+        }
+    }
+    let (s, v) = api(&sv, "POST", "/validations", Some(&json!({"document": doc})));
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["ok"], json!(true), "{v}");
+    let (_, r) = api(&sv, "POST", "/renders", Some(&json!({"document": doc, "quality": "preview"})));
+    let done = wait_done(&sv, r["id"].as_str().unwrap());
+    assert_eq!(done["status"], json!("COMPLETED"), "{done}");
+    // 소재를 못 찾으면 NOT_FOUND가 그대로 온다. 인자가 없으면 거절한다.
+    let e = call(3, "find_game_assets", json!({}));
+    assert_eq!(e["isError"], json!(true));
+    assert!(e["content"][0]["text"].as_str().unwrap().contains("appid 또는 name"));
+}
+
+#[test]
+fn find_game_assets_reports_not_found_and_unreachable() {
+    let (ip, _) = fake_integration(vec![], false);
+    let sv = start_with("assets-nf", 1, ip);
+    let (s, v) = api(&sv, "POST", "/game-assets/lookup", Some(&json!({"name": "없는 게임"})));
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["status"], json!("NOT_FOUND"));
+    let down = start("assets-down", 1);
+    let (s, v) = api(&down, "POST", "/game-assets/lookup", Some(&json!({"appid": "1"})));
+    assert_eq!(s, 502, "{v}");
+    assert_eq!(v["error"]["code"], json!("INTEGRATION_UNREACHABLE"), "{v}");
 }

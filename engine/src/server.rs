@@ -196,6 +196,7 @@ fn route(ctx: &Ctx, req: &Req) -> ApiResult<Resp> {
         ("POST", ["settings"]) => ok(ops::settings_of(ctx, &req.json()?)),
         ("POST", ["beats"]) => ok(ops::beats(&req.json()?)),
         ("POST", ["trailers", "lookup"]) => ok(ops::find_trailer(ctx, &req.json()?)),
+        ("POST", ["game-assets", "lookup"]) => ok(ops::find_game_assets(ctx, &req.json()?)),
         ("POST", ["clips"]) => ok(ops::fetch_clip(ctx, &req.json()?)),
         ("GET", ["files", "frames", name]) => {
             if !name.ends_with(".png") || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.') {

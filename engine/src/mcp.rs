@@ -8,7 +8,7 @@ const PROTOCOL: &str = "2025-03-26";
 
 /// 서버가 처음에 AI에게 건네는 안내 — 빈 상태에서 영상을 만드는 순서.
 const INSTRUCTIONS: &str = "JSON 장면 문서(VideoDoc v1)를 MP4로 그리는 영상 엔진이다. 엔진이 그릴 수 있는 것이 곧 스키마라 문서에 코드·식을 넣지 않는다.\n\
-순서: ① authoring_guide(쓰는 법·본보기 문서)와 describe_schema(스키마·어휘)를 먼저 읽는다 ② (게임 소개 영상이면) find_trailer → fetch_clip으로 소재 주소를 얻고 extract_beats로 박자를 본다 ③ 문서를 쓰고 declarative_validate로 거른다 \
+순서: ① authoring_guide(쓰는 법·본보기 문서)와 describe_schema(스키마·어휘)를 먼저 읽는다 ② (게임 소개 영상이면) find_trailer → fetch_clip으로 영상 소재 주소를, find_game_assets로 로고·스크린샷 주소를 얻고 extract_beats로 박자를 본다 ③ 문서를 쓰고 declarative_validate로 거른다 \
 ④ create_document로 1판을 등록하고 고칠 때마다 add_version으로 판을 쌓는다(revert_version으로 되돌린다) ⑤ render_still·compare_frames로 눈으로 확인한다 ⑥ render_submit → render_status를 부르다 COMPLETED면 videoUrl을 받는다. \
 화질·규격·제목은 get_settings가 한 번에 보여 주고, 규격은 create_document의 format, 화질은 render_submit의 quality, 제목·설명·태그는 문서의 meta로 정한다.";
 
@@ -57,6 +57,8 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "season": {"type": "string"}, "makerNames": {"type": "array", "items": {"type": "string"}, "description": "제작·유통사 이름들(영상 채널 이름과 정규화해 일치, 최대 10)"}, "channelIds": {"type": "array", "items": {"type": "string"}, "description": "공식 YouTube 채널 id(UC…) 목록 — 주면 makerNames보다 우선"}, "key": {"type": "string", "description": "캐시 키 `<출처>:<작품 키>`(생략하면 제목으로 만든다)"}}, "required": ["title"]}, "annotations": {"readOnlyHint": true}},
         {"name": "fetch_clip", "description": "YouTube 영상의 한 구간(start초부터 duration초)을 받아 파일 저장소 버킷(기본 switch-game-video)에 올리고 소재 주소(videoUrl)를 돌려준다. 그 주소를 문서의 sources.<이름>.path에 그대로 쓴다. 같은 objectKey가 있으면 다시 받지 않는다. 시험 영상은 로컬 확인용이다 — 유튜브·사이트에 올리지 않는다.",
          "inputSchema": {"type": "object", "properties": {"videoId": {"type": "string"}, "start": {"type": "number"}, "duration": {"type": "number"}, "bucket": {"type": "string"}, "objectKey": {"type": "string"}, "maxHeight": {"type": "integer"}}, "required": ["videoId", "duration"]}},
+        {"name": "find_game_assets", "description": "게임 하나의 로고(배경 투명 PNG)·배너·히어로·스크린샷·대표 색을 스팀 공개 상점에서 받아 파일 저장소에 올리고 주소(url)를 돌려준다(autocastify 연동 API). appid(스팀) 또는 name(스팀 상점 이름과 같은 것만 — 콘솔 전용·번역 이름은 NOT_FOUND라 appid를 준다) 중 하나가 필요하다. 결과의 logo·screenshots[].url을 문서 sources.<이름>(kind: image)의 path에 그대로 쓰고 image 요소로 얹는다. hasAlpha가 true인 것이 배경 없는 로고다. logo가 없으면 missing에 까닭이 오니 banner를 쓰되 가장자리를 녹인다. 저작권은 판정하지 않는다(notice) — 시험 영상은 로컬 확인용이다.",
+         "inputSchema": {"type": "object", "properties": {"appid": {"type": "string", "description": "스팀 appid(숫자). 이름과 함께 주면 appid가 우선"}, "name": {"type": "string", "description": "게임 이름 — 스팀 상점 이름과 같아야 한다"}, "screenshotLimit": {"type": "integer", "description": "받을 스크린샷 수 상한(기본 6, 최대 20)"}, "refresh": {"type": "boolean", "description": "true면 캐시를 무시하고 다시 받는다"}}}, "annotations": {"readOnlyHint": false}},
         {"name": "create_document", "description": "새 영상 문서를 등록한다(1판). 쓰기 전에 authoring_guide를 먼저 읽는다. 검증을 통과해야 한다. format(shorts-vertical|landscape|square)을 주면 문서에 없는 width·height·fps를 그 규격으로 채운다. 응답의 id(documentId)로 판을 쌓는다.",
          "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "document": {"type": "object"}, "format": {"type": "string"}, "note": {"type": "string"}}, "required": ["name", "document"]}},
         {"name": "add_version", "description": "등록한 문서에 새 판(2판·3판…)을 쌓는다. document는 문서 전체다(바뀐 부분만이 아니다). 검증을 통과해야 한다. 앞 판은 그대로 남는다.",
@@ -117,6 +119,7 @@ fn call(ctx: &Ctx, name: &str, a: &Value) -> ApiResult<Vec<Value>> {
         "extract_beats" => vec![text(&ops::beats(a)?)],
         "find_trailer" => vec![text(&ops::find_trailer(ctx, a)?)],
         "fetch_clip" => vec![text(&ops::fetch_clip(ctx, a)?)],
+        "find_game_assets" => vec![text(&ops::find_game_assets(ctx, a)?)],
         "create_document" => vec![text(&ops::document_create(ctx, a)?)],
         "add_version" => vec![text(&ops::document_add_version(ctx, a)?)],
         "revert_version" => vec![text(&ops::document_revert(ctx, a)?)],

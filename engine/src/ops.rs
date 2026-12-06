@@ -409,6 +409,31 @@ pub fn fetch_clip(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
     relay(httpc::post_json(&url, &body, 900), "연동 API(구간 내려받기)")
 }
 
+/// 게임 하나의 로고·배너·히어로·스크린샷·대표 색 소재를 찾아 파일 저장소 주소로 돌려준다 — 연동 API `POST /integration/apis/game-assets/lookup`.
+/// `appid`(스팀) 또는 `name`(스팀 상점 이름과 같아야 한다) 중 하나가 필요하다. 응답(`logo`·`banner`·`hero`·`screenshots[]`의 `url`·`hasAlpha`·`width`·`height`, `colors`, `missing`, `notice`)은 그대로 전한다.
+pub fn find_game_assets(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
+    let appid = s_arg(a, "appid");
+    let name = s_arg(a, "name");
+    if appid.is_none() && name.is_none() {
+        return Err(ApiError::bad("MISSING_ARGUMENT", "appid 또는 name이 필요하다"));
+    }
+    let mut body = json!({});
+    if let Some(v) = appid {
+        body["appid"] = json!(v);
+    }
+    if let Some(v) = name {
+        body["name"] = json!(v);
+    }
+    if let Some(n) = a.get("screenshotLimit").and_then(|v| v.as_u64()) {
+        body["screenshotLimit"] = json!(n);
+    }
+    if a.get("refresh").and_then(|v| v.as_bool()) == Some(true) {
+        body["refresh"] = json!(true);
+    }
+    let url = format!("{}/integration/apis/game-assets/lookup", ctx.integration);
+    relay(httpc::post_json(&url, &body, 120), "연동 API(게임 소재 찾기)")
+}
+
 fn relay(r: anyhow::Result<httpc::Response>, what: &str) -> ApiResult<Value> {
     let r = r.map_err(|e| ApiError::new(502, "INTEGRATION_UNREACHABLE", format!("{what}에 닿지 못했다: {e:#}")))?;
     if (200..300).contains(&r.status) {
@@ -426,7 +451,7 @@ pub fn authoring_guide() -> Value {
         "guide": include_str!("../guide/authoring-guide.md"),
         "exampleName": "gameIntro",
         "example": serde_json::from_str::<Value>(include_str!("../guide/game-intro.example.json")).unwrap_or(Value::Null),
-        "exampleFill": "__GAME_NAME__(게임 이름)·__CLIP_URL__(fetch_clip의 videoUrl)·__BANNER_IMAGE_URL__(배너·헤더 이미지 주소, 없으면 banner 소재와 image 요소 둘을 지운다)를 바꾼다. audio.out은 소재 길이 이하로, untilBeat·onBeat·fromBeat·atBeat 번호는 extract_beats 결과 박자 수에 맞춰 바꾼다. 글은 게임에 맞게 고친다.",
+        "exampleFill": "__GAME_NAME__(게임 이름)·__CLIP_URL__(fetch_clip의 videoUrl)·__LOGO_URL__(find_game_assets의 logo.url — 배경 투명 로고. logo가 없으면 banner.url을 쓰되 hook·outro의 가장자리를 어둡게 녹인다)·__SHOT1_URL__·__SHOT2_URL__(find_game_assets의 screenshots[0].url·[1].url, 하나뿐이면 같은 주소)를 바꾼다. audio.out은 소재 길이 이하로, untilBeat·onBeat·fromBeat·atBeat 번호는 extract_beats 결과 박자 수에 맞춰 바꾼다. 글은 게임에 맞게 고친다.",
     })
 }
 

@@ -5,9 +5,10 @@
 ## 순서
 1. find_trailer{title} → videoId (못 찾으면 makerNames에 제작·유통사 영문 이름을 준다)
 2. fetch_clip{videoId, start, duration} → videoUrl (소재 주소)
-3. extract_beats{source: videoUrl} → 박자 시각. 못 뽑으면 문서 beats.times에 직접 적는다
-4. example을 채워 declarative_validate → create_document{format: "shorts-vertical"}
-5. render_still로 장면마다 한 장씩 눈으로 보고 add_version으로 고친다 → render_submit
+3. find_game_assets{appid 또는 name} → 로고(`logo.url`, 배경 투명)·스크린샷(`screenshots[].url`)·배너·대표 색 (이름은 스팀 상점 이름과 같아야 한다 — 안 찾아지면 appid)
+4. extract_beats{source: videoUrl} → 박자 시각. 못 뽑으면 문서 beats.times에 직접 적는다
+5. example을 채워 declarative_validate → create_document{format: "shorts-vertical"}
+6. render_still로 장면마다 한 장씩 눈으로 보고 add_version으로 고친다 → render_submit
 
 ## 화면 채우기 (가장 흔한 실수)
 - 세로(1080x1920) 화면에 가로 예고편을 쓸 때 배경 clip의 `fit`은 반드시 `"cover"`다. `contain`이면 소재가 작게 가운데 얹히고 위아래가 검다.
@@ -30,10 +31,19 @@
 - 글자 모션: `wipe-in`(가림막이 걷히며 등장)·`scale-in`+`stagger: "char"`(글자 하나씩 튀어나옴, 글자 요소만)·`slide-left`·`fade-up`.
 - 하이라이트 순간은 `clip.speeds`로 느리게(`[{"from": 1.0, "speed": 0.35}, {"from": 2.0, "speed": 1}]`)하거나 `speed: 0`으로 멈춰 잡고 그 위에 글자를 얹는다(`from`은 장면 안 초). 소리는 속도와 무관하게 1배로 흐른다.
 - `wipe` 전환·`wipe-in` 모션에 `softness`(0~1, 0.3~0.5)를 주면 가장자리가 부드럽다. 패널·칩(rect·rrect)에는 `style.shadow {dx, dy, blur, color}`로 그림자를 준다.
+- `flash` 효과·전환은 **짧게**(효과 3~5프레임·세기 0.5, 전환 0.2초 이하·세기 0.6) — 길거나 세면 흰 화면이 남고 그 위의 글자가 뜬다. 글자 칩은 그림이 보이는 장면에 둔다. `dip`도 0.2초 안팎(검정에 머물지 않게).
 - `effects`: `shake`(frames 5~6, amplitude 10~14)와 `flash`는 하이라이트 순간 한두 번만.
 
+## 로고·스크린샷 (find_game_assets가 준 주소)
+- 주소는 `sources.<이름>: {kind: "image", path: <url>}`에 그대로 쓰고 `image` 요소로 얹는다. 첫 장면(hook)에 **로고**를 크게(박스 900x506 안쪽, `fit: contain`, `scale-in`), 마지막 장면(CTA)에 한 번 더.
+- **배경 없는 로고를 쓴다**(`hasAlpha: true`). `logo`가 없을 때만 `banner`(캐릭터가 든 네모 그림)를 쓰는데, 그대로 붙이면 상자가 떠 보이니 뒤에 어두운 그라데이션(`shape` gradient)을 깔고 박스 가장자리를 `shape` 어둡게 덮어 화면에 녹인다.
+- **스크린샷 넘기기**: 같은 박스에 `image`(`fit: cover`) 두 장을 겹쳐 두고 첫 장은 `slide-left`, 둘째는 몇 박자 뒤(`fromBeat`)에 `slide-right`로 덮는다. 뒤에 `rrect` 테두리(`stroke`·`shadow`)를 깔면 액자처럼 읽힌다. 배경 소재는 어둡게(`#101018b0` 막) 눌러 스크린샷이 앞에 서게 한다.
+- 스크린샷은 1920x1080(가로)이다 — 세로 화면에 박스 944x560 정도로 가운데 놓고, 그 아래 게임 이름 칩을 둔다.
+
 ## 글자 크기·안전 영역
-- 1080x1920 기준 제목 100~140, 본문 문구 76~100, 칩·부제 70~80. 한 줄은 8~12자 안.
+- 1080x1920 기준 제목·문구 **110~150**, 칩·부제 100~120(작은 글자는 쇼츠에서 안 읽힌다). 한 줄은 8~12자 안.
+- **글자 꼴은 두세 가지로 줄인다**: ① 흰 글자+검정 테두리 8+그림자(본문) ② 강조색(`$accent`) 글자+같은 테두리(태그·CTA) ③ 어두운 글자+밝은 칩. 장면마다 테두리 색·굵기를 바꾸지 않는다.
+- **글자 판(panel)은 글자에 맞춘다**: 판 높이 = 글자 크기×1.8 안팎, 폭은 박스 안쪽. 판이 글자보다 훨씬 크면 빈 판으로 보인다.
 - 글자 박스는 화면 안(x 60~1020)에 둔다. 위 140px·아래 ~200px은 플랫폼 UI에 가려지니 핵심 글자를 두지 않는다(CTA는 y 1100~1500).
 - 글자에는 `stroke`(검정 5~8)와 `shadow`를 준다. 한글은 서체 글리프가 있어야 한다(theme.font).
 - 글자 박스 `w`는 실제 글자 폭 이상으로 — 넘치면 검증이 알려 준다.

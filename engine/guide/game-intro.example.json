@@ -5,11 +5,11 @@
  "height": 1920,
  "meta": {
   "title": "__GAME_NAME__ 게임 소개",
-  "description": "__GAME_NAME__ 소개 영상",
   "tags": [
    "게임",
    "소개"
-  ]
+  ],
+  "description": "__GAME_NAME__ 소개 영상"
  },
  "theme": {
   "color": {
@@ -26,9 +26,17 @@
    "kind": "video",
    "path": "__CLIP_URL__"
   },
-  "banner": {
+  "logo": {
    "kind": "image",
-   "path": "__BANNER_IMAGE_URL__"
+   "path": "__LOGO_URL__"
+  },
+  "shot1": {
+   "kind": "image",
+   "path": "__SHOT1_URL__"
+  },
+  "shot2": {
+   "kind": "image",
+   "path": "__SHOT2_URL__"
   }
  },
  "audio": [
@@ -36,7 +44,7 @@
    "source": "game",
    "in": 0,
    "at": 0,
-   "out": 18.9,
+   "out": 18.901,
    "fadeIn": 0.2,
    "fadeOut": 0.8
   }
@@ -72,29 +80,29 @@
      "kind": "shape",
      "box": {
       "x": 0,
-      "y": 1100,
+      "y": 380,
       "w": 1080,
-      "h": 820
+      "h": 1100
      },
      "shape": {
       "type": "rect",
       "gradient": {
        "from": "#00000000",
-       "to": "#000000dd",
+       "to": "#000000cc",
        "angle": 90
       }
      }
     },
     {
-     "id": "banner",
+     "id": "logo",
      "kind": "image",
-     "source": "banner",
+     "source": "logo",
      "fit": "contain",
      "box": {
-      "x": 60,
-      "y": 150,
-      "w": 960,
-      "h": 449
+      "x": 90,
+      "y": 520,
+      "w": 900,
+      "h": 506
      },
      "motion": {
       "preset": "scale-in",
@@ -109,9 +117,9 @@
      "id": "rule",
      "kind": "shape",
      "box": {
-      "x": 60,
-      "y": 1330,
-      "w": 300,
+      "x": 340,
+      "y": 1100,
+      "w": 400,
       "h": 12
      },
      "shape": {
@@ -129,21 +137,21 @@
      }
     },
     {
-     "id": "name",
+     "id": "tag",
      "kind": "text",
-     "value": "__GAME_NAME__",
+     "value": "스팀 출시",
      "box": {
       "x": 60,
-      "y": 1370,
+      "y": 1150,
       "w": 960,
-      "h": 300
+      "h": 180
      },
      "style": {
       "font": "display",
       "size": 120,
       "weight": 700,
-      "color": "#ffffff",
-      "align": "left",
+      "color": "$accent",
+      "align": "center",
       "stroke": {
        "color": "#000000",
        "width": 8
@@ -152,12 +160,13 @@
        "dx": 0,
        "dy": 6,
        "blur": 12,
-       "color": "#00000088"
+       "color": "#000000aa"
       }
      },
      "motion": {
       "preset": "wipe-in",
       "duration": 0.7,
+      "softness": 0.3,
       "onBeat": 1
      },
      "visible": {
@@ -171,7 +180,7 @@
    "untilBeat": 11,
    "transition": {
     "kind": "dip",
-    "seconds": 0.3
+    "seconds": 0.2
    },
    "background": {
     "clip": {
@@ -200,19 +209,25 @@
      "kind": "shape",
      "box": {
       "x": 60,
-      "y": 1260,
+      "y": 1330,
       "w": 960,
-      "h": 400
+      "h": 240
      },
      "shape": {
       "type": "rrect",
       "radius": 36,
-      "fill": "#101018cc"
+      "fill": "#101018d0"
      },
      "style": {
       "stroke": {
        "color": "$accent",
        "width": 4
+      },
+      "shadow": {
+       "dx": 0,
+       "dy": 18,
+       "blur": 28,
+       "color": "#000000cc"
       }
      },
      "motion": {
@@ -229,20 +244,26 @@
      "kind": "text",
      "value": "죽음을 넘어서",
      "box": {
-      "x": 110,
-      "y": 1320,
-      "w": 860,
-      "h": 280
+      "x": 90,
+      "y": 1360,
+      "w": 900,
+      "h": 180
      },
      "style": {
       "font": "display",
-      "size": 88,
+      "size": 130,
       "weight": 700,
-      "color": "$accent",
-      "align": "left",
+      "color": "#ffffff",
+      "align": "center",
       "stroke": {
        "color": "#000000",
-       "width": 6
+       "width": 8
+      },
+      "shadow": {
+       "dx": 0,
+       "dy": 6,
+       "blur": 12,
+       "color": "#000000aa"
       }
      },
      "motion": {
@@ -262,8 +283,9 @@
    "untilBeat": 16,
    "transition": {
     "kind": "wipe",
-    "seconds": 0.3,
-    "direction": "left"
+    "seconds": 0.4,
+    "direction": "left",
+    "softness": 0.35
    },
    "background": {
     "clip": {
@@ -278,7 +300,17 @@
      "focus": {
       "x": 0.65,
       "y": 0.5
-     }
+     },
+     "speeds": [
+      {
+       "from": 0.4,
+       "speed": 0.35
+      },
+      {
+       "from": 1.5,
+       "speed": 1
+      }
+     ]
     },
     "grade": {
      "contrast": 1.15,
@@ -296,9 +328,9 @@
     {
      "kind": "flash",
      "atBeat": 13,
-     "frames": 5,
-     "color": "$hot",
-     "intensity": 0.7
+     "frames": 3,
+     "color": "#ffffff",
+     "intensity": 0.5
     }
    ],
    "elements": [
@@ -307,21 +339,22 @@
      "kind": "shape",
      "box": {
       "x": 0,
-      "y": 140,
+      "y": 150,
       "w": 1080,
-      "h": 160
+      "h": 200
      },
      "shape": {
       "type": "rect",
       "gradient": {
-       "from": "#ff3d6e",
+       "from": "#ff3d6ecc",
        "to": "#ff3d6e00",
        "angle": 0
       }
      },
      "motion": {
       "preset": "wipe-in",
-      "duration": 0.4,
+      "duration": 0.5,
+      "softness": 0.4,
       "onBeat": 12
      },
      "visible": {
@@ -334,19 +367,25 @@
      "value": "끝없는 신들의 전쟁",
      "box": {
       "x": 60,
-      "y": 168,
+      "y": 180,
       "w": 960,
-      "h": 120
+      "h": 150
      },
      "style": {
       "font": "display",
-      "size": 84,
+      "size": 110,
       "weight": 700,
       "color": "#ffffff",
       "align": "left",
       "stroke": {
        "color": "#000000",
-       "width": 5
+       "width": 8
+      },
+      "shadow": {
+       "dx": 0,
+       "dy": 6,
+       "blur": 12,
+       "color": "#000000aa"
       }
      },
      "motion": {
@@ -361,7 +400,7 @@
    ]
   },
   {
-   "id": "pace",
+   "id": "shots",
    "untilBeat": 22,
    "transition": {
     "kind": "slide",
@@ -385,31 +424,53 @@
     },
     "grade": {
      "contrast": 1.1,
-     "saturation": 1.15,
-     "vignette": 0.3
+     "saturation": 0.9,
+     "vignette": 0.5
     }
    },
    "elements": [
     {
-     "id": "chip",
+     "id": "dim",
+     "kind": "shape",
+     "box": {
+      "x": 0,
+      "y": 0,
+      "w": 1080,
+      "h": 1920
+     },
+     "shape": {
+      "type": "rect",
+      "fill": "#101018b0"
+     }
+    },
+    {
+     "id": "frame1",
      "kind": "shape",
      "box": {
       "x": 60,
-      "y": 1500,
-      "w": 520,
-      "h": 150
+      "y": 470,
+      "w": 960,
+      "h": 576
      },
      "shape": {
       "type": "rrect",
-      "radius": 75,
-      "gradient": {
-       "from": "#ffd23f",
-       "to": "#ff9f1c",
-       "angle": 0
+      "radius": 28,
+      "fill": "#101018"
+     },
+     "style": {
+      "stroke": {
+       "color": "$accent",
+       "width": 5
+      },
+      "shadow": {
+       "dx": 0,
+       "dy": 20,
+       "blur": 32,
+       "color": "#000000cc"
       }
      },
      "motion": {
-      "preset": "scale-in",
+      "preset": "slide-left",
       "duration": 0.4,
       "onBeat": 17
      },
@@ -418,18 +479,93 @@
      }
     },
     {
-     "id": "chiptext",
-     "kind": "text",
-     "value": "스팀 출시",
+     "id": "shot1",
+     "kind": "image",
+     "source": "shot1",
+     "fit": "cover",
+     "box": {
+      "x": 68,
+      "y": 478,
+      "w": 944,
+      "h": 560
+     },
+     "motion": {
+      "preset": "slide-left",
+      "duration": 0.4,
+      "onBeat": 17
+     },
+     "visible": {
+      "fromBeat": 17
+     }
+    },
+    {
+     "id": "shot2",
+     "kind": "image",
+     "source": "shot2",
+     "fit": "cover",
+     "box": {
+      "x": 68,
+      "y": 478,
+      "w": 944,
+      "h": 560
+     },
+     "motion": {
+      "preset": "slide-right",
+      "duration": 0.4,
+      "onBeat": 18
+     },
+     "visible": {
+      "fromBeat": 18
+     }
+    },
+    {
+     "id": "chip",
+     "kind": "shape",
      "box": {
       "x": 60,
-      "y": 1530,
-      "w": 520,
-      "h": 110
+      "y": 1230,
+      "w": 960,
+      "h": 200
+     },
+     "shape": {
+      "type": "rrect",
+      "radius": 100,
+      "gradient": {
+       "from": "#ffd23f",
+       "to": "#ff9f1c",
+       "angle": 0
+      }
+     },
+     "style": {
+      "shadow": {
+       "dx": 6,
+       "dy": 12,
+       "blur": 18,
+       "color": "#000000aa"
+      }
+     },
+     "motion": {
+      "preset": "scale-in",
+      "duration": 0.4,
+      "onBeat": 18
+     },
+     "visible": {
+      "fromBeat": 18
+     }
+    },
+    {
+     "id": "chiptext",
+     "kind": "text",
+     "value": "__GAME_NAME__",
+     "box": {
+      "x": 90,
+      "y": 1255,
+      "w": 900,
+      "h": 150
      },
      "style": {
       "font": "display",
-      "size": 76,
+      "size": 110,
       "weight": 700,
       "color": "$ink",
       "align": "center"
@@ -437,10 +573,10 @@
      "motion": {
       "preset": "scale-in",
       "duration": 0.4,
-      "onBeat": 17
+      "onBeat": 18
      },
      "visible": {
-      "fromBeat": 17
+      "fromBeat": 18
      }
     }
    ]
@@ -465,7 +601,17 @@
      "focus": {
       "x": 0.5,
       "y": 0.6
-     }
+     },
+     "speeds": [
+      {
+       "from": 1.0,
+       "speed": 0
+      },
+      {
+       "from": 1.8,
+       "speed": 1
+      }
+     ]
     },
     "grade": {
      "contrast": 1.15,
@@ -490,16 +636,16 @@
       "x": 60,
       "y": 760,
       "w": 960,
-      "h": 300
+      "h": 260
      },
      "style": {
       "font": "display",
-      "size": 140,
+      "size": 150,
       "weight": 700,
       "color": "#ffffff",
       "align": "center",
       "stroke": {
-       "color": "$hot",
+       "color": "#000000",
        "width": 10
       },
       "shadow": {
@@ -512,6 +658,7 @@
      "motion": {
       "preset": "wipe-in",
       "duration": 0.5,
+      "softness": 0.3,
       "onBeat": 23
      },
      "visible": {
@@ -525,9 +672,9 @@
    "untilBeat": 36,
    "transition": {
     "kind": "flash",
-    "seconds": 0.35,
-    "color": "$accent",
-    "intensity": 0.85
+    "seconds": 0.2,
+    "color": "#ffffff",
+    "intensity": 0.6
    },
    "background": {
     "clip": {
@@ -559,22 +706,22 @@
      "shape": {
       "type": "rect",
       "gradient": {
-       "from": "#101018aa",
-       "to": "#101018f0",
+       "from": "#10101888",
+       "to": "#101018e0",
        "angle": 90
       }
      }
     },
     {
-     "id": "endbanner",
+     "id": "endlogo",
      "kind": "image",
-     "source": "banner",
+     "source": "logo",
      "fit": "contain",
      "box": {
-      "x": 60,
-      "y": 560,
-      "w": 960,
-      "h": 449
+      "x": 90,
+      "y": 500,
+      "w": 900,
+      "h": 506
      },
      "motion": {
       "preset": "fade-up",
@@ -591,24 +738,31 @@
      "value": "지금 플레이하세요",
      "box": {
       "x": 60,
-      "y": 1100,
+      "y": 1130,
       "w": 960,
-      "h": 200
+      "h": 180
      },
      "style": {
       "font": "display",
-      "size": 100,
+      "size": 120,
       "weight": 700,
       "color": "$accent",
       "align": "center",
       "stroke": {
        "color": "#000000",
-       "width": 6
+       "width": 8
+      },
+      "shadow": {
+       "dx": 0,
+       "dy": 6,
+       "blur": 12,
+       "color": "#000000aa"
       }
      },
      "motion": {
       "preset": "wipe-in",
       "duration": 0.6,
+      "softness": 0.3,
       "onBeat": 31
      },
      "visible": {

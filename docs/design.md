@@ -260,3 +260,23 @@ flowchart LR
 
 테스트(`engine/tests/cli.rs`·`http.rs`): 느린 재생·정지의 소재 시각을 **프레임 바이트 비교**(장면 1.0초 = 소재 0.5초, 정지 구간 네 시각이 같은 프레임, 풀린 뒤 이어짐)와 렌더된 MP4의 프레임 차이(정지 구간 안 < 풀린 뒤)로 확인, 속도 검증 거절, 속도 구간+박자 컷·프레임 수, 부드러운 wipe·wipe-in의 가장자리 색 띠(직선은 순수색만), 도형 그림자의 위치·번짐·그림자 없음 대조, 그림자 거절 규칙, 정지 프레임 의도 판정.
 한계: 슬로모는 프레임을 복제할 뿐 중간 프레임을 만들지 않는다(30fps 소재의 0.35배는 약간 끊겨 보인다). 속도는 즉시 바뀐다(이징 없음). 이미지·선 그림자, 글로우는 없다. 속도 구간마다 ffmpeg를 다시 여는 비용이 있다.
+
+
+## 14. 게임 로고·스크린샷 소재, 소개 영상 본보기 개선 (2026-12-06)
+
+**소재 찾기 `find_game_assets`** — 연동 앱의 `POST /integration/apis/game-assets/lookup`(autocastify `a4a4c5f93`, 스팀 공개 상점 → 파일 저장소 `game-assets` 버킷, 결과 캐시 찾음 30일·못 찾음 7일)을 부르는 얇은 도구. `find_trailer`·`fetch_clip`과 같은 꼴(`ops::find_game_assets`)이고, 응답은 가공 없이 그대로 전한다.
+
+| 표면 | 이름 |
+|---|---|
+| MCP | `find_game_assets {appid \| name, screenshotLimit?, refresh?}` |
+| HTTP | `POST /video/apis/game-assets/lookup` |
+| CLI | `video mcp`(표준입출력 MCP)로 같은 도구. 스크립트용 한 번 호출: `scripts/game-assets.py <appid\|이름> [수]`(임시 엔진을 띄워 MCP `tools/call`만 쓰고 내린다) |
+
+- 요청 계약: `appid`(숫자, 우선) 또는 `name`(스팀 상점 이름과 **같은 것만** — 콘솔 전용 게임은 `NOT_FOUND`, 번역된 이름은 `appid`) 중 하나, `screenshotLimit`(0~20, 기본 6), `refresh`. 엔진은 둘 다 없으면 연동 앱에 가기 전에 거절한다.
+- 응답: `status(FOUND|NOT_FOUND)`·`logo`(배경 투명 PNG)·`banner`·`hero`·`screenshots[]`(각 `url`·`width`·`height`·`hasAlpha`·`sourceUrl`)·`colors`·`missing[{kind, reason}]`·`cached`·`notice`. `url`은 파일 저장소 주소라 문서 `sources.<이름>: {kind: image, path: url}`에 그대로 쓴다(엔진이 PNG로 받아 캐시한다).
+- 실측(2026-12-06, Hades II appid 1145350): 로고 640x360 `hasAlpha: true`, 배너 460x215, 히어로 1920x620, 스크린샷 1920x1080, `missing` 없음. 저작권은 판정하지 않는다(`notice`) — 시험 영상은 로컬 확인용이다.
+- 연동 앱의 실행 중 인스턴스(3360)에는 아직 이 엔드포인트가 올라 있지 않았다(pm2가 옛 빌드). 시험은 새로 빌드한 연동 API를 **다른 포트(3361)**로 따로 띄워 `AUTOCAST_INTEGRATION_URL=http://127.0.0.1:3361`로 불렀다(3360은 건드리지 않았다). 배포는 autocastify 쪽 일이다.
+
+**본보기 문서·작성 안내 개선**(3판 영상 판정, `engine/guide/game-intro.example.json`·`authoring-guide.md`·`trial/intro.template.json`): ① 로고 자리에 네모 배너를 붙이던 것을 **배경 없는 로고**로 바꾸고(없을 때만 배너, 가장자리를 녹임) ② 「죽음을 넘어서」 판을 글자에 맞췄다(높이 400→240, 글자 88→130) ③ 번쩍임은 효과 3프레임·세기 0.5, 전환 0.2초·세기 0.6으로 줄이고 칩은 그림이 보이는 장면으로 옮겼다 ④ 글자를 110~150으로 키우고 글자 꼴을 둘(흰+검정 테두리, 강조색)로 통일 ⑤ `dip` 0.3→0.2초. ⑥ 소리는 손대지 않았다(측정상 조정 불필요, 장면 전환과 소리의 맞음은 사람 귀 판정이 남는다). 새 장면: hook에 로고 등장, `shots` 장면에 스크린샷 두 장 넘기기(액자·그림자·이름 칩), outro에 로고. `pace` 장면은 `shots`로 바뀌고 느린 재생은 `action`으로 옮겼다. 빠뜨림 하나: 3.5~3.8초의 검은 화면 0.3초는 `dip`이 아니라 **소재 예고편 자체가 검게 넘어가는 구간**이다(결과 검사 `blackdetect`가 dip 구간 밖에서 잡음) — 소재를 바꾸거나 `clip.in` 위치를 옮겨야 한다.
+
+시험 영상: `AUTOCAST_INTEGRATION_URL=… scripts/intro-test.sh U8lJRcUeEMs 4 19 1145350 "Hades II" … intro-engine5` → `trial/out/intro-engine5.mp4`(18.9초 1080x1920, 소리 포함), 접촉 시트 `trial/out/intro-engine5.sheet.png`(0.67초 간격 28장), 찾은 소재 `trial/out/intro-engine5.assets.json`. 테스트(`engine/tests/http.rs`): 가짜 연동 앱으로 MCP `find_game_assets` → 요청 본문이 계약대로 가는지 → 돌아온 주소(로고·스크린샷)로 본보기 문서를 채워 validate·렌더 완료, NOT_FOUND 전달, 연동 앱이 닫혔을 때 `INTEGRATION_UNREACHABLE`, 인자 없음 거절. 한계: 스팀 소재만 된다(콘솔 전용 게임·인디 중 스팀에 없는 것은 NOT_FOUND). 본보기의 `speeds`는 장면이 1초 이상이라는 가정이다(`from`이 장면 길이를 넘으면 검증이 거절한다) — 박자가 촘촘하면 `from`을 줄인다.
