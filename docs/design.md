@@ -96,18 +96,49 @@ flowchart LR
 
 ## 6. AI 제어 표면 (HTTP·CLI·MCP — autocastify `docs/design.md` 「AI 운영 가능 표면」과 같은 규약)
 
-| 동작 | CLI | HTTP | MCP 도구 |
-|---|---|---|---|
-| 문서 검증 | `video validate <doc>` | `POST /video/apis/validations` | `validate_doc` |
-| 프레임 PNG | `video frame <doc> --at <초> -o x.png` | `POST /video/apis/frames` | `render_frame` |
-| 렌더 제출 | `video render <doc> -o out.mp4` | `POST /video/apis/renders` | `submit_render` |
-| 상태·취소 | `video render status|cancel <id>` | `GET|DELETE /video/apis/renders/:id` | `render_status`·`cancel_render` |
-| 결과 검사 | `video inspect <mp4>` | `GET /video/apis/renders/:id/inspection` | `inspect_result` |
+구현: `engine/src/server.rs`(HTTP, 표준 라이브러리만) · `mcp.rs`(JSON-RPC) · `ops.rs`(세 표면이 같이 쓰는 동작). 외부 크레이트를 더하지 않았다(소켓 서버·클라이언트를 직접 짠다 — 로컬 127.0.0.1 전용이라 TLS·동시 수천 연결이 필요 없다).
 
-- 결과 검사: 길이·해상도·fps·코덱·프레임 수 일치, 검은 프레임·정지 구간 탐지, 요청한 시각의 프레임 PNG.
-- 오류 응답은 공통 에러 페이로드를 따른다.
-- 삭제는 CLI·MCP에 노출하지 않는다(렌더 취소는 진행 중 작업만).
-- 로컬 포트: HTTP **3500**, MCP는 stdio 우선(HTTP 필요 시 **3510**). autocastify 표(33xx·34xx)와 겹치지 않는다.
+| 동작 | CLI | HTTP (`/video/apis` 아래) | MCP 도구 |
+|---|---|---|---|
+| 문서 검증 | `video validate <doc>` | `POST /validations` | `declarative_validate` |
+| 프레임 PNG + 요소 위치 | `video frame <doc> --at <초> -o x.png` | `POST /frames` → JSON(`png`·`url`·`elements`), `GET /files/frames/<이름>.png` | `render_still`(이미지 동봉) |
+| 렌더 제출 | `video render <doc> -o out.mp4 [--quality …]` | `POST /renders` → 202 | `render_submit` |
+| 상태·목록·취소 | — | `GET /renders/:id`·`GET /renders?status=`·`DELETE /renders/:id` | `render_status`·`render_list`·`render_cancel` |
+| 결과 영상 | — | `GET /renders/:id/video`(Range 지원) | (`videoUrl`) |
+| 결과 검사 | `video inspect <mp4>` | `GET /renders/:id/inspection` | `inspect_result` |
+| 스키마·어휘·예시 | — | `GET /describe` | `describe_schema` |
+| 타임라인 요약 | `video timeline <doc>` | `POST /timelines`·`GET /documents/:id/timeline` | `get_timeline` |
+| 설정 전부 | `video settings <doc>`·`video formats` | `POST /settings`·`GET /documents/:id/settings`·`GET /formats` | `get_settings` |
+| 박자 뽑기 | `video beats <소재>` | `POST /beats` | `extract_beats` |
+| 소재 찾기·받기 | (`scripts/trailer-test.sh`) | `POST /trailers/lookup`·`POST /clips` | `find_trailer`·`fetch_clip` |
+| 문서 등록·판 | — | `POST/GET /documents`·`GET /documents/:id[?version=]`·`POST /documents/:id/versions`·`POST /documents/:id/revert` | `create_document`·`get_document`·`list_documents`·`add_version`·`revert_version` |
+| 전·후 프레임 | — | `POST /documents/:id/comparisons` | `compare_frames` |
+
+- 서버: `video serve`(REST 127.0.0.1:**3500**, MCP `POST http://127.0.0.1:**3510**/mcp`, 둘 다 127.0.0.1에만 묶는다). `video mcp`는 표준입출력 MCP(같은 도구). autocastify 포트 표(33xx·34xx)와 겹치지 않는다(2026-12-06 AGENTS.md 「포트」 대조).
+- 오류 응답은 공통 에러 페이로드 `{error:{code,message,timestamp,details?}}`. 문서 검증 실패는 `POST /renders`에서 400 `VALIDATION_FAILED`(`details[]`가 `{path,message}`), `POST /validations`에서는 문서 문제가 요청 오류가 아니므로 200 `{ok:false,problems}`. 예상 못 한 내부 실패만 500(고정 문구, 원인은 서버 로그).
+- 문서는 요청에 직접 싣거나(`document`) 등록한 문서의 판을 가리킨다(`documentId`·`version`). 문서 안 상대 경로(서체·소재)는 서버의 `--base`(기본: 서버를 띄운 폴더) 기준이다. 소재가 http 주소면 `~/.cache/video-engine/`에 한 번 받는다.
+- 렌더는 큐에 올라 작업자 스레드(기본 1, `VIDEO_RENDER_CONCURRENCY`)가 하나씩 돈다 — 같은 기계에서 autocastify 운영이 돌아 CPU·메모리를 몰아 쓰지 않으려는 것이다. 작업 상태는 `<데이터>/renders/<id>.json`에도 남아 서버를 다시 띄워도 읽힌다(돌던 작업은 FAILED로 마감). 데이터 폴더: `--data`·`VIDEO_DATA_DIR`·기본 `~/.local/share/video-engine`.
+- 삭제는 CLI·MCP에 노출하지 않는다 — `DELETE /renders/:id`와 `render_cancel`은 대기·진행 중 작업의 취소뿐이고 끝난 작업은 409다.
+- 결과 파일 올리기: `POST /renders`의 `upload: {bucket, objectKey}` — 끝난 MP4를 `POST <저장소>/file-storage/apis/buckets/<버킷>/files`(multipart `file` + `objectKey`)로 올려 `result.file{id, contentUrl, url}`을 싣는다. 저장소 주소는 `AUTOCAST_STORAGE_URL`(기본 `http://127.0.0.1:3340`). 버킷은 미리 있어야 한다 — 엔진은 만들지 않고, 없으면 제출 때 저장소의 오류(404 `Bucket not found`)를 그대로 돌려준다(렌더 전에 막는다).
+- 소재 찾기·받기는 autocastify 연동 API(`AUTOCAST_INTEGRATION_URL`, 기본 `http://127.0.0.1:3360`)를 부른다: `POST /integration/apis/trailers/lookup`, `POST /integration/apis/youtube/clips`. 연동 API가 없으면 502 `INTEGRATION_UNREACHABLE`.
+
+### 6.1 Remotion 표면(autocast-remotion)과의 차이
+
+나중에 파이프라인이 둘을 바꿔 끼울 수 있게 렌더 작업의 모양(상태 이름·`progress`·`error`·`sourceRunId`·`sourceStep`·`timeline.scenes[].startFrame`)과 MCP 도구 이름(`render_submit`·`render_status`·`render_list`·`render_cancel`·`render_still`·`declarative_validate`)을 맞췄다. 다른 점:
+
+| 항목 | Remotion (`/remotion/apis`, 3320, MCP 3416) | 이 엔진 (`/video/apis`, 3500, MCP 3510) | 까닭 |
+|---|---|---|---|
+| 입력 | `compositionId` + `inputProps`(React 컴포지션 props) | `document`(VideoDoc JSON) 또는 `documentId`+`version` | 엔진이 그릴 수 있는 것이 곧 스키마다. 컴포지션 개념이 없다 |
+| 컴포지션 목록·패턴·제작 재료 | `compositions`·`composition_list`·`declarative_patterns`… | `GET /describe`·`describe_schema`(스키마·어휘·예시 한 번에) | 컴포지션이 없고 어휘가 하나다 |
+| 렌더 응답 필드 | `compositionId`·`inputProps` | `documentId`·`version`·`quality`·`frames`·`fps`·`result`(렌더 시간·박자·업로드 파일) | 입력이 다르다. `inputProps` 자리의 문서는 응답에 되풀이하지 않는다 |
+| 결과 받기 | `GET /renders/{id}/video` | 같다(+ Range) · 선택으로 `upload`한 파일 저장소 주소 `result.file` | 파이프라인 다음 단계가 파일 저장소 주소로 받게 한다 |
+| 끝난 작업 `DELETE` | 결과 파일·레코드를 삭제(204) | 409 `RENDER_NOT_CANCELLABLE`(삭제 없음) | 삭제를 노출하지 않는 원칙 |
+| 취소 응답 | 204 본문 없음 | 200 + 작업(`status: CANCELLED`) | 새 상태를 바로 보이려고 |
+| 오류 본문 | Nest 기본 형식 / zod flatten | 공통 에러 페이로드 `{error:{code,message,timestamp,details?}}` | 지침 `error-payload.md` |
+| 자동검사 | `POST /renders/{id}/inspect`(SteamGameShowcase 전용 점검 항목) | `GET /renders/{id}/inspection`(코덱·해상도·fps·프레임 수 일치·소리 스트림) | 컴포지션별 점검 항목이 없다. 검은 프레임·정지 구간 탐지는 아직 없다(남은 일) |
+| 구간 재렌더(`parentRenderId`)·`edits` | 있음 | 없음 | 장면 문서를 통째로 고쳐 새 판으로 렌더한다 — 판 이력이 그 몫이다 |
+| 큐 | DB 큐 + 동시 렌더 | 프로세스 안 큐, 작업자 1(기본) | 로컬 단일 기계 |
+| `render_still` | 파일 경로(`outDir`)에 PNG | PNG 파일 + 이미지 동봉 + 그 시각의 요소 위치·크기 | 편집기 화면이 요소를 눌러 고른다 |
 
 ## 7. 개발 환경 현황 (2026-12-06 실측)
 
@@ -147,3 +178,16 @@ flowchart LR
 ## 10. 비교 검증 (첫 판 중간 점검)
 
 같은 내용을 Remotion으로도 그려 같은 시점 프레임을 나란히 놓고 두 MP4를 사람에게 보인다. 시험 영상은 로컬 확인용이다 — 유튜브·사이트에 올리지 않는다(autocastify AGENTS.md 「쇼츠 중단」).
+
+## 11. 영상 설정·타임라인·문서 판
+
+| 항목 | 내용 |
+|---|---|
+| 화질 | 렌더 요청의 `quality`(CLI `--quality`·`--crf`·`--x264-preset`) — 이름 `preview`(ultrafast·crf 28)·`standard`(veryfast·crf 16, **기본 = 첫 판부터의 값**)·`high`(slow·crf 12) 또는 `{name, x264Preset, crf}`. 직접 값이 이름을 덮으면 `name: custom` |
+| 규격 묶음 | `shorts-vertical` 1080x1920 30fps · `landscape` 1920x1080 30fps · `square` 1080x1080 30fps. 문서 등록·새 판 때 `format`을 주면 문서에 **없는** width·height·fps만 채운다. 해상도는 문서의 일부(박스 좌표가 해상도 기준)라 렌더 때 바꾸지 않는다 |
+| 알림 정보 | 문서 최상위 `meta: {title, description, tags}`(스키마 `meta`). 렌더에는 안 쓰이고 판과 함께 저장된다. 발행 단계가 읽는다 |
+| 설정 조회 | `get_settings`·`GET /documents/:id/settings`·`video settings <doc>`: 해상도·fps·규격 이름·길이·장면·소리 트랙 수·`meta`·기본 화질 + 고를 수 있는 화질·규격 목록 |
+| 타임라인 | `get_timeline`: 줄 `scenes`·`elements/<n>`(장면 안 n번째 요소)·`effects`·`audio/<n>`별 항목(요소 id·종류·시작·끝 초·글자·박스·모션)과 박자 시각 |
+| 요소 주소 | `<장면 id>/<요소 id>` — 문서의 id에서 오므로 순서·시각·글자를 고쳐도 안 바뀐다. 장면 안 요소 id 중복은 검증이 거절한다 |
+| 시각별 요소 | 프레임 응답의 `elements[]`: 그 시각에 보이는 요소의 `x·y·w·h`(문서 해상도 픽셀, 요소의 `box` 그대로 — 모션 이동·글자 실제 폭은 반영하지 않는다) |
+| 판 | 등록한 문서에 판(1판·2판…)을 쌓는다. 되돌리기는 앞 판 내용을 새 판으로 한 번 더 쌓는다(이력은 지워지지 않는다). `revert`의 기본 대상은 최신 바로 앞 판 — 연달아 부르면 두 판 사이를 오간다 |

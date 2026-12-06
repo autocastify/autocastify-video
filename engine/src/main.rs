@@ -1,9 +1,18 @@
-//! video CLI — validate · frame · render · inspect. 출력은 JSON 한 덩어리(AI가 읽는다).
+//! video CLI — validate · frame · render · inspect · beats · timeline · settings · formats · serve · mcp. 출력은 JSON 한 덩어리(AI가 읽는다).
 mod beat;
 mod doc;
+mod httpc;
+mod jobs;
+mod mcp;
 mod media;
+mod ops;
 mod render;
 mod resolve;
+mod server;
+mod settings;
+mod store;
+mod timeline;
+mod util;
 mod validate;
 
 use anyhow::{bail, Context, Result};
@@ -49,20 +58,24 @@ fn main() -> Result<()> {
             let out = arg(&args, "-o").context("-o <png>")?;
             let (d, base, _) = checked(p)?;
             let n = (at * d.fps as f64).round() as u32;
+            let els = timeline::elements_at(&d, at);
             let r = render::Renderer::new(d, &base)?;
             r.frame_at(n)?.save_png(&out)?;
-            println!("{}", serde_json::json!({"ok": true, "frame": n, "png": out}));
+            println!("{}", serde_json::json!({"ok": true, "frame": n, "png": out, "scene": els["scene"], "elements": els["elements"]}));
         }
         "render" => {
             let p = args.get(1).context("문서 경로가 필요하다")?;
             let out = arg(&args, "-o").context("-o <mp4>")?;
+            // --quality preview|standard|high, --crf <0-51>, --x264-preset <ultrafast..veryslow> — HTTP·MCP의 quality와 같은 이름.
+            let crf = arg(&args, "--crf").map(|v| v.parse::<u32>()).transpose().context("--crf <0-51>")?;
+            let q = settings::Quality::build(arg(&args, "--quality").as_deref(), arg(&args, "--x264-preset").as_deref(), crf).map_err(|m| anyhow::anyhow!(m))?;
             let (d, base, rep) = checked(p)?;
             let secs = d.total_frames() as f64 / d.fps as f64;
             let r = render::Renderer::new(d, &base)?;
             let t0 = Instant::now();
-            r.render(&out)?;
+            r.render_with(&out, &q, None)?;
             let el = t0.elapsed().as_secs_f64();
-            println!("{}", serde_json::json!({"ok": true, "mp4": out, "videoSeconds": secs, "renderSeconds": el, "realtimeFactor": secs / el, "beats": rep}));
+            println!("{}", serde_json::json!({"ok": true, "mp4": out, "videoSeconds": secs, "renderSeconds": el, "realtimeFactor": secs / el, "quality": q.to_json(), "beats": rep}));
         }
         "inspect" => {
             let v = media::inspect(args.get(1).context("mp4 경로가 필요하다")?)?;
@@ -82,7 +95,39 @@ fn main() -> Result<()> {
                     "minConfidence": minc, "beats": b.map(|b| b.times)})
             );
         }
-        _ => bail!("쓰는 법: video <validate|frame|render|inspect|beats> …"),
+        "timeline" => {
+            // video timeline <문서>: 줄별 요소 목록(id·종류·시작·끝·글자)과 박자 시각.
+            let (d, _, rep) = checked(args.get(1).context("문서 경로가 필요하다")?)?;
+            println!("{}", timeline::timeline(&d, &rep));
+        }
+        "settings" => {
+            // video settings <문서>: 지금 문서의 설정 전부 + 고를 수 있는 화질·규격.
+            let (d, _, _) = checked(args.get(1).context("문서 경로가 필요하다")?)?;
+            let mut v = settings::summary(&d);
+            v["catalog"] = settings::catalog();
+            println!("{v}");
+        }
+        "formats" => println!("{}", settings::catalog()),
+        "serve" | "mcp" => {
+            // video serve [--port 3500] [--mcp-port 3510 | --no-mcp] [--base <폴더>] [--data <폴더>]
+            // video mcp: 표준입출력 MCP(서버 없이 같은 도구).
+            let base = arg(&args, "--base").map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let data = arg(&args, "--data")
+                .or_else(|| std::env::var("VIDEO_DATA_DIR").ok())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".local/share/video-engine"));
+            let integration = std::env::var("AUTOCAST_INTEGRATION_URL").unwrap_or_else(|_| "http://127.0.0.1:3360".into());
+            let storage = std::env::var("AUTOCAST_STORAGE_URL").unwrap_or_else(|_| "http://127.0.0.1:3340".into());
+            let workers = std::env::var("VIDEO_RENDER_CONCURRENCY").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+            let ctx = std::sync::Arc::new(ops::Ctx::new(base, data, integration, storage, workers));
+            if cmd == "mcp" {
+                return mcp::stdio(&ctx);
+            }
+            let port: u16 = arg(&args, "--port").map(|v| v.parse()).transpose()?.unwrap_or(3500);
+            let mcp_port: Option<u16> = if args.iter().any(|a| a == "--no-mcp") { None } else { Some(arg(&args, "--mcp-port").map(|v| v.parse()).transpose()?.unwrap_or(3510)) };
+            server::serve(ctx, port, mcp_port)?;
+        }
+        _ => bail!("쓰는 법: video <validate|frame|render|inspect|beats|timeline|settings|formats|serve|mcp> …"),
     }
     Ok(())
 }

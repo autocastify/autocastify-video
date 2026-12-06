@@ -16,7 +16,19 @@ pub struct VideoDoc {
     #[serde(default)]
     pub audio: Vec<AudioTrack>,
     pub beats: Option<BeatsSpec>,
+    /// 알림 정보(제목·설명·태그) — 렌더에는 쓰이지 않고 판과 함께 저장된다.
+    pub meta: Option<DocMeta>,
     pub scenes: Vec<Scene>,
+}
+
+/// 영상 알림 정보. 나중에 발행 단계가 읽는다.
+#[derive(Deserialize, serde::Serialize, Debug, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct DocMeta {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// 소리 트랙 — 소재(video의 원음 또는 audio 파일)의 한 구간을 타임라인 `at`초에 놓는다.

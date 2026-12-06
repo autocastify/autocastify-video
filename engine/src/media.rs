@@ -117,7 +117,7 @@ pub fn audio_filter(tracks: &[AudioInput], total: f64) -> String {
 }
 
 /// libx264 인코더(rawvideo RGBA 파이프) + 소리 트랙 섞기(aac). 트랙이 없으면 무음 영상.
-pub fn spawn_encoder(out: &str, w: u32, h: u32, fps: u32, audio: &[AudioInput], total: f64) -> Result<Child> {
+pub fn spawn_encoder(out: &str, w: u32, h: u32, fps: u32, audio: &[AudioInput], total: f64, q: &crate::settings::Quality) -> Result<Child> {
     let mut args: Vec<String> = ["-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"].iter().map(|s| s.to_string()).collect();
     args.extend([format!("{w}x{h}"), "-r".into(), fps.to_string(), "-i".into(), "-".into()]);
     for t in audio {
@@ -126,7 +126,7 @@ pub fn spawn_encoder(out: &str, w: u32, h: u32, fps: u32, audio: &[AudioInput], 
     if !audio.is_empty() {
         args.extend(["-filter_complex".into(), audio_filter(audio, total), "-map".into(), "0:v".into(), "-map".into(), "[aout]".into(), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
     }
-    args.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "16", "-movflags", "+faststart", out].iter().map(|s| s.to_string()));
+    args.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", &q.x264_preset, "-crf", &q.crf.to_string(), "-movflags", "+faststart", out].iter().map(|s| s.to_string()));
     Command::new("ffmpeg").args(&args).stdin(Stdio::piped()).spawn().context("ffmpeg 인코드 실행 실패")
 }
 

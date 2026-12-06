@@ -1,0 +1,298 @@
+//! 렌더 작업 큐 — 제출 → 상태 조회 → 결과 주소. 작업 상태는 파일(`<데이터>/renders/<id>.json`)에도 남겨 서버를 다시 띄워도 읽힌다.
+//! 상태 이름·필드는 autocast-remotion의 렌더 작업(QUEUED·RENDERING·COMPLETED·FAILED·CANCELLED, progress 0~1)과 맞춘다.
+use crate::doc::VideoDoc;
+use crate::render::{Control, Renderer};
+use crate::resolve::BeatReport;
+use crate::settings::Quality;
+use crate::util::{new_id, now_iso, ApiError, ApiResult};
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex};
+
+/// 결과를 autocastify 파일 저장소에 올릴 때의 요청.
+#[derive(Clone, Debug)]
+pub struct Upload {
+    pub bucket: String,
+    pub object_key: String,
+}
+
+pub struct Job {
+    pub id: String,
+    pub status: &'static str,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub document_id: Option<String>,
+    pub version: Option<u32>,
+    pub quality: Quality,
+    pub upload: Option<Upload>,
+    pub source_run_id: Option<String>,
+    pub source_step: Option<String>,
+    pub total_frames: u32,
+    pub fps: u32,
+    pub scene_starts: Vec<(u32, String)>,
+    pub result: Option<Value>,
+    ctl: Arc<Control>,
+    work: Option<(VideoDoc, BeatReport)>,
+}
+
+pub struct Jobs {
+    dir: PathBuf,
+    base: PathBuf,
+    storage: String,
+    map: Mutex<HashMap<String, Job>>,
+    queue: Mutex<VecDeque<String>>,
+    cv: Condvar,
+}
+
+/// 제출 요청에서 받은 것.
+pub struct Submit {
+    pub doc: VideoDoc,
+    pub beats: BeatReport,
+    pub document_id: Option<String>,
+    pub version: Option<u32>,
+    pub quality: Quality,
+    pub upload: Option<Upload>,
+    pub source_run_id: Option<String>,
+    pub source_step: Option<String>,
+}
+
+impl Jobs {
+    /// 작업 폴더를 읽어 지난 작업을 되살리고 작업자 스레드를 띄운다. 돌던 작업은 서버가 죽은 것이라 FAILED로 마감한다.
+    pub fn start(data: &std::path::Path, base: PathBuf, storage: String, workers: usize) -> Arc<Jobs> {
+        let dir = data.join("renders");
+        let _ = std::fs::create_dir_all(&dir);
+        let jobs = Arc::new(Jobs { dir, base, storage, map: Mutex::new(HashMap::new()), queue: Mutex::new(VecDeque::new()), cv: Condvar::new() });
+        jobs.load();
+        for _ in 0..workers.max(1) {
+            let j = jobs.clone();
+            std::thread::spawn(move || j.worker());
+        }
+        jobs
+    }
+
+    fn mp4_path(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{id}.mp4"))
+    }
+
+    fn load(&self) {
+        let Ok(rd) = std::fs::read_dir(&self.dir) else { return };
+        let mut map = self.map.lock().unwrap();
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(t) = std::fs::read_to_string(&p) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
+            let id = v["id"].as_str().unwrap_or_default().to_string();
+            let mut status = match v["status"].as_str().unwrap_or("FAILED") {
+                "COMPLETED" => "COMPLETED",
+                "CANCELLED" => "CANCELLED",
+                "FAILED" => "FAILED",
+                _ => "FAILED",
+            };
+            let mut error = v["error"].as_str().map(String::from);
+            if matches!(v["status"].as_str(), Some("QUEUED") | Some("RENDERING")) {
+                status = "FAILED";
+                error = Some("서버가 다시 떠서 이 작업은 끝나지 못했다".into());
+            }
+            let job = Job {
+                id: id.clone(),
+                status,
+                error,
+                created_at: v["createdAt"].as_str().unwrap_or_default().into(),
+                updated_at: v["updatedAt"].as_str().unwrap_or_default().into(),
+                document_id: v["documentId"].as_str().map(String::from),
+                version: v["version"].as_u64().map(|x| x as u32),
+                quality: Quality::from_json(v.get("quality")).unwrap_or_default(),
+                upload: None,
+                source_run_id: v["sourceRunId"].as_str().map(String::from),
+                source_step: v["sourceStep"].as_str().map(String::from),
+                total_frames: v["frames"].as_u64().unwrap_or(0) as u32,
+                fps: v["fps"].as_u64().unwrap_or(30) as u32,
+                scene_starts: v["timeline"]["scenes"].as_array().map(|a| a.iter().map(|s| (s["startFrame"].as_u64().unwrap_or(0) as u32, s["label"].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default(),
+                result: v.get("result").filter(|r| !r.is_null()).cloned(),
+                ctl: Arc::new(Control::default()),
+                work: None,
+            };
+            map.insert(id, job);
+        }
+    }
+
+    fn persist(&self, j: &Job) {
+        let _ = std::fs::write(self.dir.join(format!("{}.json", j.id)), serde_json::to_vec_pretty(&self.view(j)).unwrap_or_default());
+    }
+
+    fn view(&self, j: &Job) -> Value {
+        let done = j.ctl.done.load(Ordering::Relaxed);
+        let progress = match j.status {
+            "COMPLETED" => 1.0,
+            "QUEUED" => 0.0,
+            _ if j.total_frames > 0 => (done as f64 / j.total_frames as f64).min(0.99),
+            _ => 0.0,
+        };
+        let mut v = json!({
+            "id": j.id, "status": j.status, "progress": progress, "error": j.error,
+            "documentId": j.document_id, "version": j.version, "quality": j.quality.to_json(),
+            "sourceRunId": j.source_run_id, "sourceStep": j.source_step,
+            "frames": j.total_frames, "fps": j.fps,
+            "timeline": {"fps": j.fps, "scenes": j.scene_starts.iter().map(|(f, l)| json!({"startFrame": f, "label": l})).collect::<Vec<_>>()},
+            "createdAt": j.created_at, "updatedAt": j.updated_at,
+            "result": j.result,
+        });
+        if j.status == "COMPLETED" {
+            v["videoUrl"] = json!(format!("/video/apis/renders/{}/video", j.id));
+        }
+        v
+    }
+
+    /// 큐에 올린다. 상태는 QUEUED로 시작한다.
+    pub fn submit(&self, s: Submit) -> Value {
+        let id = new_id();
+        let fps = s.doc.fps;
+        let mut starts = vec![];
+        let mut acc = 0u32;
+        for sc in &s.doc.scenes {
+            starts.push((acc, sc.id.clone()));
+            acc += s.doc.scene_frames(sc);
+        }
+        let now = now_iso();
+        let job = Job {
+            id: id.clone(),
+            status: "QUEUED",
+            error: None,
+            created_at: now.clone(),
+            updated_at: now,
+            document_id: s.document_id,
+            version: s.version,
+            quality: s.quality,
+            upload: s.upload,
+            source_run_id: s.source_run_id,
+            source_step: s.source_step,
+            total_frames: s.doc.total_frames(),
+            fps,
+            scene_starts: starts,
+            result: None,
+            ctl: Arc::new(Control::default()),
+            work: Some((s.doc, s.beats)),
+        };
+        let v = self.view(&job);
+        self.persist(&job);
+        self.map.lock().unwrap().insert(id.clone(), job);
+        self.queue.lock().unwrap().push_back(id);
+        self.cv.notify_one();
+        v
+    }
+
+    pub fn get(&self, id: &str) -> ApiResult<Value> {
+        self.map.lock().unwrap().get(id).map(|j| self.view(j)).ok_or_else(|| ApiError::not_found("RENDER_NOT_FOUND", format!("렌더 작업이 없다: {id}")))
+    }
+
+    pub fn list(&self, status: Option<&str>) -> Value {
+        let m = self.map.lock().unwrap();
+        let mut v: Vec<Value> = m.values().filter(|j| status.is_none_or(|s| j.status == s)).map(|j| self.view(j)).collect();
+        v.sort_by(|a, b| b["createdAt"].as_str().cmp(&a["createdAt"].as_str()));
+        json!(v)
+    }
+
+    /// 대기·진행 중인 작업만 취소한다. 끝난 작업은 지우지 않는다(409).
+    pub fn cancel(&self, id: &str) -> ApiResult<Value> {
+        let mut m = self.map.lock().unwrap();
+        let j = m.get_mut(id).ok_or_else(|| ApiError::not_found("RENDER_NOT_FOUND", format!("렌더 작업이 없다: {id}")))?;
+        if j.status != "QUEUED" && j.status != "RENDERING" {
+            return Err(ApiError::conflict("RENDER_NOT_CANCELLABLE", format!("이미 {} 상태라 취소할 수 없다", j.status)));
+        }
+        j.ctl.cancel.store(true, Ordering::Relaxed);
+        j.status = "CANCELLED";
+        j.updated_at = now_iso();
+        j.work = None;
+        self.queue.lock().unwrap().retain(|q| q != id);
+        self.persist(j);
+        Ok(self.view(j))
+    }
+
+    /// 완료된 결과 MP4 경로.
+    pub fn video_path(&self, id: &str) -> ApiResult<PathBuf> {
+        let m = self.map.lock().unwrap();
+        let j = m.get(id).ok_or_else(|| ApiError::not_found("RENDER_NOT_FOUND", format!("렌더 작업이 없다: {id}")))?;
+        if j.status != "COMPLETED" {
+            return Err(ApiError::conflict("RENDER_NOT_COMPLETED", format!("완료된 영상이 없다(상태 {})", j.status)));
+        }
+        Ok(self.mp4_path(id))
+    }
+
+    fn set(&self, id: &str, f: impl FnOnce(&mut Job)) {
+        let mut m = self.map.lock().unwrap();
+        if let Some(j) = m.get_mut(id) {
+            f(j);
+            j.updated_at = now_iso();
+            self.persist(j);
+        }
+    }
+
+    fn worker(self: Arc<Self>) {
+        loop {
+            let id = {
+                let mut q = self.queue.lock().unwrap();
+                loop {
+                    if let Some(id) = q.pop_front() {
+                        break id;
+                    }
+                    q = self.cv.wait(q).unwrap();
+                }
+            };
+            let taken = {
+                let mut m = self.map.lock().unwrap();
+                match m.get_mut(&id) {
+                    Some(j) if j.status == "QUEUED" => {
+                        j.status = "RENDERING";
+                        j.updated_at = now_iso();
+                        j.work.take().map(|w| (w, j.ctl.clone(), j.quality.clone(), j.upload.clone()))
+                    }
+                    _ => None,
+                }
+            };
+            let Some(((doc, beats), ctl, quality, upload)) = taken else { continue };
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run(&id, doc, beats, &ctl, &quality, upload)));
+            let res = res.unwrap_or_else(|_| Err("렌더 중 예기치 못한 중단".into()));
+            let cancelled = ctl.cancel.load(Ordering::Relaxed);
+            self.set(&id, |j| {
+                if cancelled {
+                    j.status = "CANCELLED";
+                } else {
+                    match res {
+                        Ok(v) => {
+                            j.status = "COMPLETED";
+                            j.result = Some(v);
+                        }
+                        Err(e) => {
+                            j.status = "FAILED";
+                            j.error = Some(e);
+                        }
+                    }
+                }
+            });
+            if cancelled {
+                let _ = std::fs::remove_file(self.mp4_path(&id));
+            }
+        }
+    }
+
+    fn run(&self, id: &str, doc: VideoDoc, beats: BeatReport, ctl: &Control, q: &Quality, upload: Option<Upload>) -> Result<Value, String> {
+        let secs = doc.total_frames() as f64 / doc.fps as f64;
+        let out = self.mp4_path(id);
+        let r = Renderer::new(doc, &self.base).map_err(|e| format!("{e:#}"))?;
+        let t0 = std::time::Instant::now();
+        r.render_with(&out.to_string_lossy(), q, Some(ctl)).map_err(|e| format!("{e:#}"))?;
+        let el = t0.elapsed().as_secs_f64();
+        let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        let mut result = json!({"videoSeconds": secs, "renderSeconds": el, "realtimeFactor": secs / el, "bytes": size, "beats": beats});
+        if let Some(u) = upload {
+            result["file"] = crate::ops::upload_file(&self.storage, &u.bucket, &u.object_key, &out).map_err(|e| format!("파일 저장소 업로드 실패: {e}"))?;
+        }
+        Ok(result)
+    }
+}

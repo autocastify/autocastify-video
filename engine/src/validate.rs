@@ -26,6 +26,14 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
     if doc.width == 0 || doc.height == 0 || doc.width % 2 != 0 || doc.height % 2 != 0 {
         add(&mut p, "width/height".into(), "해상도는 짝수 양의 정수(yuv420p)".into());
     }
+    if let Some(m) = &doc.meta {
+        if m.title.as_ref().is_some_and(|t| t.chars().count() > 100) {
+            add(&mut p, "meta.title".into(), "제목은 100자 이하".into());
+        }
+        if m.description.as_ref().is_some_and(|t| t.chars().count() > 5000) {
+            add(&mut p, "meta.description".into(), "설명은 5000자 이하".into());
+        }
+    }
     if doc.scenes.is_empty() {
         add(&mut p, "scenes".into(), "장면이 하나 이상 필요하다".into());
     }
@@ -146,8 +154,12 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
                 }
             }
         }
+        let mut eids = HashSet::new();
         for (ei, e) in s.elements.iter().enumerate() {
             let ep = format!("{sp}.elements[{ei}]");
+            if !eids.insert(e.id.clone()) {
+                add(&mut p, format!("{ep}.id"), format!("장면 안에서 요소 id가 겹친다: {}", e.id));
+            }
             if e.kind != "text" {
                 add(&mut p, format!("{ep}.kind"), format!("v1 엔진은 text만 그린다(shape·image는 아직 미지원): {}", e.kind));
                 continue;

@@ -146,6 +146,28 @@
           }
         }
       }
+    },
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "알림 정보(제목·설명·태그). 렌더에는 쓰이지 않고 판과 함께 저장되어 발행 단계가 읽는다.",
+      "properties": {
+        "title": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50
+        }
+      }
     }
   },
   "$defs": {

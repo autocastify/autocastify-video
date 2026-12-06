@@ -1,0 +1,416 @@
+//! HTTP·MCP 통합 테스트 — 서버를 실제로 띄워(포트 0) 검증·프레임·렌더 제출·상태·결과·업로드·문서 판·MCP까지 돈다.
+//! 소재는 ffmpeg로 즉석에서 만들고, 파일 저장소는 테스트 안의 가짜 서버로 갈음한다(진짜 저장소를 건드리지 않는다).
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+fn font() -> String {
+    format!("{}/../assets/fonts/NotoSansKR-ksx1001.woff2", env!("CARGO_MANIFEST_DIR"))
+}
+
+struct Server {
+    child: Child,
+    rest: u16,
+    mcp: u16,
+    dir: PathBuf,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// 가짜 파일 저장소가 받은 업로드: (버킷, objectKey, 파일 바이트 수).
+type Uploads = Arc<Mutex<Vec<(String, String, usize)>>>;
+
+fn fake_storage() -> (u16, Uploads) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let ups: Uploads = Arc::new(Mutex::new(vec![]));
+    let u2 = ups.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut w = s;
+            let mut first = String::new();
+            r.read_line(&mut first).unwrap();
+            let mut len = 0usize;
+            loop {
+                let mut h = String::new();
+                r.read_line(&mut h).unwrap();
+                if h.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0u8; len];
+            r.read_exact(&mut body).unwrap();
+            let path = first.split_whitespace().nth(1).unwrap().to_string();
+            let bucket = path.split('/').nth(4).unwrap_or("").to_string();
+            let (status, resp) = if bucket != "ok-bucket" {
+                (404, json!({"statusCode": 404, "message": "Bucket not found"}))
+            } else if first.starts_with("POST") {
+                let text = String::from_utf8_lossy(&body).to_string();
+                let key = text.split("name=\"objectKey\"\r\n\r\n").nth(1).and_then(|t| t.split("\r\n").next()).unwrap_or("").to_string();
+                u2.lock().unwrap().push((bucket.clone(), key, len));
+                (201, json!({"id": "fake-file-id", "contentUrl": format!("/file-storage/apis/buckets/{bucket}/files/fake-file-id/content")}))
+            } else {
+                (200, json!({"name": bucket}))
+            };
+            let b = resp.to_string();
+            let _ = write!(w, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len());
+        }
+    });
+    (port, ups)
+}
+
+fn start(name: &str, storage_port: u16) -> Server {
+    let dir = std::env::temp_dir().join(format!("video-engine-http-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ok = Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x568:rate=30:duration=4", "-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-shortest", "-pix_fmt", "yuv420p"])
+        .arg(dir.join("clip.mp4"))
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_video"))
+        .args(["serve", "--port", "0", "--mcp-port", "0", "--base"])
+        .arg(&dir)
+        .arg("--data")
+        .arg(dir.join("data"))
+        .env("AUTOCAST_STORAGE_URL", format!("http://127.0.0.1:{storage_port}"))
+        .env("AUTOCAST_INTEGRATION_URL", "http://127.0.0.1:1")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut err = BufReader::new(child.stderr.take().unwrap());
+    let (mut rest, mut mcp) = (0u16, 0u16);
+    while rest == 0 || mcp == 0 {
+        let mut l = String::new();
+        assert!(err.read_line(&mut l).unwrap() > 0, "서버가 포트를 알리기 전에 끝났다");
+        let port = |l: &str| l.rsplit(['/', ':']).find_map(|p| p.parse::<u16>().ok());
+        if l.starts_with("REST") {
+            rest = l.trim().split("127.0.0.1:").nth(1).unwrap().split('/').next().unwrap().parse().unwrap();
+        } else if l.starts_with("MCP") {
+            mcp = l.trim().split("127.0.0.1:").nth(1).unwrap().split('/').next().unwrap().parse().unwrap();
+        }
+        let _ = port;
+    }
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        while err.read_line(&mut s).unwrap_or(0) > 0 {
+            s.clear();
+        }
+    });
+    Server { child, rest, mcp, dir }
+}
+
+/// (상태, 본문 바이트, 헤더 줄들)
+fn http(port: u16, method: &str, path: &str, body: Option<&Value>, extra: &[(&str, &str)]) -> (u16, Vec<u8>, String) {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let b = body.map(|b| b.to_string()).unwrap_or_default();
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n", b.len());
+    for (k, v) in extra {
+        head += &format!("{k}: {v}\r\n");
+    }
+    s.write_all(format!("{head}\r\n{b}").as_bytes()).unwrap();
+    let mut all = vec![];
+    s.read_to_end(&mut all).unwrap();
+    let i = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let heads = String::from_utf8_lossy(&all[..i]).to_string();
+    let status = heads.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, all[i + 4..].to_vec(), heads)
+}
+
+fn api(sv: &Server, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
+    let (s, b, _) = http(sv.rest, method, &format!("/video/apis{path}"), body, &[]);
+    (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+}
+
+fn doc(title: &str, secs: f64) -> Value {
+    json!({
+        "version": 1, "fps": 30, "width": 320, "height": 568,
+        "meta": {"title": title, "description": "시험", "tags": ["t"]},
+        "theme": {"font": {"display": font()}},
+        "sources": {"clip": {"kind": "video", "path": "clip.mp4"}},
+        "audio": [{"source": "clip", "in": 0, "out": 3, "at": 0}],
+        "scenes": [{
+            "id": "s1", "seconds": secs,
+            "background": {"clip": {"source": "clip", "in": 0}},
+            "elements": [{"id": "t", "kind": "text", "value": title, "box": {"x": 10, "y": 200, "w": 300, "h": 120},
+                "style": {"font": "display", "size": 40, "color": "#ffffff", "align": "center"}, "visible": {"fromSeconds": 0.5}}]
+        }]
+    })
+}
+
+fn wait_done(sv: &Server, id: &str) -> Value {
+    let t0 = Instant::now();
+    loop {
+        let (s, v) = api(sv, "GET", &format!("/renders/{id}"), None);
+        assert_eq!(s, 200);
+        if matches!(v["status"].as_str(), Some("COMPLETED" | "FAILED" | "CANCELLED")) {
+            return v;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(120), "렌더가 끝나지 않는다: {v}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn validate_rejects_and_accepts() {
+    let sv = start("validate", 1);
+    assert_eq!(api(&sv, "GET", "/health", None).1["ok"], json!(true));
+    let (s, v) = api(&sv, "POST", "/validations", Some(&json!({"document": doc("안녕", 3.0)})));
+    assert_eq!((s, &v["ok"]), (200, &json!(true)), "{v}");
+    assert_eq!(v["frames"], json!(90));
+    assert_eq!(v["settings"]["meta"]["title"], json!("안녕"));
+    // 서체에 없는 글자·없는 소재·겹친 요소 id는 한꺼번에 거절한다.
+    let mut bad = doc("𝕏", 3.0);
+    bad["sources"]["clip"]["path"] = json!("nope.mp4");
+    let first = bad["scenes"][0]["elements"][0].clone();
+    bad["scenes"][0]["elements"].as_array_mut().unwrap().push(first);
+    let (s, v) = api(&sv, "POST", "/validations", Some(&json!({"document": bad})));
+    assert_eq!((s, &v["ok"]), (200, &json!(false)));
+    let paths: Vec<String> = v["problems"].as_array().unwrap().iter().map(|p| p["path"].as_str().unwrap().to_string()).collect();
+    assert!(paths.iter().any(|p| p == "sources.clip.path"), "{paths:?}");
+    assert!(paths.iter().any(|p| p.ends_with("elements[1].id")), "{paths:?}");
+    // 요청 자체가 틀리면 공통 에러 페이로드 400.
+    let (s, v) = api(&sv, "POST", "/validations", Some(&json!({})));
+    assert_eq!(s, 400);
+    assert_eq!(v["error"]["code"], json!("MISSING_DOCUMENT"));
+    assert!(v["error"]["timestamp"].is_string());
+    assert_eq!(api(&sv, "GET", "/nope", None).0, 404);
+    let _ = &sv.dir;
+}
+
+#[test]
+fn render_submit_status_video_inspection_and_upload() {
+    let (sp, ups) = fake_storage();
+    let sv = start("render", sp);
+    // 검증을 통과하지 못하는 문서는 큐에 넣지 않는다.
+    let mut bad = doc("x", 2.0);
+    bad["scenes"][0]["seconds"] = json!(-1);
+    let (s, v) = api(&sv, "POST", "/renders", Some(&json!({"document": bad})));
+    assert_eq!(s, 400);
+    assert_eq!(v["error"]["code"], json!("VALIDATION_FAILED"));
+    assert!(!v["error"]["details"].as_array().unwrap().is_empty());
+    // 없는 버킷은 렌더 전에 저장소의 오류를 그대로 돌려준다.
+    let (s, v) = api(&sv, "POST", "/renders", Some(&json!({"document": doc("a", 2.0), "upload": {"bucket": "nope", "objectKey": "a.mp4"}})));
+    assert_eq!(s, 404, "{v}");
+    assert!(v["error"]["message"].as_str().unwrap().contains("Bucket not found"), "{v}");
+    // 화질 이름이 틀리면 400.
+    let (s, _) = api(&sv, "POST", "/renders", Some(&json!({"document": doc("a", 2.0), "quality": "ultra"})));
+    assert_eq!(s, 400);
+
+    let (s, v) = api(&sv, "POST", "/renders", Some(&json!({"document": doc("렌더", 2.0), "quality": {"name": "preview", "crf": 30},
+        "upload": {"bucket": "ok-bucket", "objectKey": "t/a.mp4"}, "sourceRunId": "run-1", "sourceStep": "render"})));
+    assert_eq!(s, 202, "{v}");
+    assert_eq!(v["status"], json!("QUEUED"));
+    assert_eq!(v["quality"], json!({"name": "custom", "x264Preset": "ultrafast", "crf": 30}));
+    assert_eq!(v["sourceRunId"], json!("run-1"));
+    let id = v["id"].as_str().unwrap().to_string();
+    let done = wait_done(&sv, &id);
+    assert_eq!(done["status"], json!("COMPLETED"), "{done}");
+    assert_eq!(done["progress"], json!(1.0));
+    assert_eq!(done["result"]["file"]["id"], json!("fake-file-id"));
+    assert!(done["result"]["file"]["contentUrl"].as_str().unwrap().ends_with("/files/fake-file-id/content"));
+    let up = ups.lock().unwrap().clone();
+    assert_eq!(up.len(), 1);
+    assert_eq!((up[0].0.as_str(), up[0].1.as_str()), ("ok-bucket", "t/a.mp4"));
+    assert!(up[0].2 > 1000, "업로드한 파일이 비어 있다");
+
+    // 결과 검사: 해상도·프레임 수·소리.
+    let (s, v) = api(&sv, "GET", &format!("/renders/{id}/inspection"), None);
+    assert_eq!(s, 200, "{v}");
+    assert_eq!((v["streams"][0]["width"].as_u64(), v["streams"][0]["height"].as_u64()), (Some(320), Some(568)));
+    assert_eq!(v["frameCountMatches"], json!(true), "{v}");
+    assert_eq!(v["audio"][0]["codec_name"], json!("aac"));
+    // 영상 파일: 전체와 범위 요청.
+    let (s, body, h) = http(sv.rest, "GET", &format!("/video/apis/renders/{id}/video"), None, &[]);
+    assert_eq!(s, 200);
+    assert!(h.to_ascii_lowercase().contains("video/mp4"));
+    assert_eq!(&body[4..8], b"ftyp");
+    let (s, part, _) = http(sv.rest, "GET", &format!("/video/apis/renders/{id}/video"), None, &[("Range", "bytes=0-99")]);
+    assert_eq!((s, part.len()), (206, 100));
+    // 끝난 작업은 취소·삭제하지 않는다.
+    assert_eq!(api(&sv, "DELETE", &format!("/renders/{id}"), None).0, 409);
+    assert_eq!(api(&sv, "GET", "/renders/nope", None).0, 404);
+    assert_eq!(api(&sv, "GET", "/renders?status=COMPLETED", None).1.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn cancel_queued_and_rendering() {
+    let sv = start("cancel", 1);
+    // 작업자가 하나라 둘째는 QUEUED로 남는다. 첫째는 길게 그려 진행 중에 취소한다.
+    let mut big = doc("긴", 3.9);
+    big["width"] = json!(1080);
+    big["height"] = json!(1920);
+    big["scenes"][0]["elements"][0]["box"] = json!({"x": 10, "y": 200, "w": 1000, "h": 200});
+    let (_, a) = api(&sv, "POST", "/renders", Some(&json!({"document": big})));
+    let (_, b) = api(&sv, "POST", "/renders", Some(&json!({"document": doc("대기", 1.0)})));
+    let (ida, idb) = (a["id"].as_str().unwrap(), b["id"].as_str().unwrap());
+    let t0 = Instant::now();
+    while api(&sv, "GET", &format!("/renders/{ida}"), None).1["status"] != json!("RENDERING") {
+        assert!(t0.elapsed() < Duration::from_secs(10), "첫 작업이 시작하지 않는다");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (s, v) = api(&sv, "DELETE", &format!("/renders/{idb}"), None);
+    assert_eq!((s, v["status"].as_str()), (200, Some("CANCELLED")));
+    let (s, v) = api(&sv, "DELETE", &format!("/renders/{ida}"), None);
+    assert_eq!((s, v["status"].as_str()), (200, Some("CANCELLED")), "{v}");
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(api(&sv, "GET", &format!("/renders/{ida}"), None).1["status"], json!("CANCELLED"));
+    assert_eq!(api(&sv, "GET", &format!("/renders/{idb}/video"), None).0, 409);
+}
+
+#[test]
+fn frames_timeline_settings_and_versions() {
+    let sv = start("docs", 1);
+    // 문서 등록(규격 이름으로 해상도 채움) → 판 쌓기 → 되돌리기.
+    let mut d1 = doc("첫판", 2.0);
+    for k in ["width", "height", "fps"] {
+        d1.as_object_mut().unwrap().remove(k);
+    }
+    let (s, idx) = api(&sv, "POST", "/documents", Some(&json!({"name": "시험", "document": d1, "format": "shorts-vertical"})));
+    assert_eq!(s, 201, "{idx}");
+    let id = idx["id"].as_str().unwrap().to_string();
+    let (_, got) = api(&sv, "GET", &format!("/documents/{id}"), None);
+    assert_eq!((got["document"]["width"].as_u64(), got["document"]["height"].as_u64(), got["document"]["fps"].as_u64()), (Some(1080), Some(1920), Some(30)));
+    // 1080x1920 문서에 320x568 글자 박스는 들어간다. 판 2: 글자와 제목을 바꾼다.
+    let mut d2 = got["document"].clone();
+    d2["meta"]["title"] = json!("둘째판");
+    d2["scenes"][0]["elements"][0]["value"] = json!("둘째 글자");
+    let (s, _) = api(&sv, "POST", &format!("/documents/{id}/versions"), Some(&json!({"document": d2, "note": "글자 바꿈"})));
+    assert_eq!(s, 201);
+    // 잘못된 판은 쌓이지 않는다.
+    let mut bad = d2.clone();
+    bad["scenes"][0]["effects"] = json!([{"kind": "explode", "atSeconds": 0.1}]);
+    assert_eq!(api(&sv, "POST", &format!("/documents/{id}/versions"), Some(&json!({"document": bad}))).0, 400);
+    assert_eq!(api(&sv, "GET", &format!("/documents/{id}"), None).1["version"], json!(2));
+
+    // 타임라인: 줄별 요소와 안 바뀌는 요소 주소.
+    let (s, tl) = api(&sv, "GET", &format!("/documents/{id}/timeline"), None);
+    assert_eq!(s, 200, "{tl}");
+    let lane = tl["lanes"].as_array().unwrap().iter().find(|l| l["id"] == json!("elements/0")).unwrap();
+    assert_eq!(lane["items"][0]["id"], json!("s1/t"));
+    assert_eq!(lane["items"][0]["text"], json!("둘째 글자"));
+    assert_eq!((lane["items"][0]["start"].as_f64(), lane["items"][0]["end"].as_f64()), (Some(0.5), Some(2.0)));
+    let (_, tl1) = api(&sv, "GET", &format!("/documents/{id}/timeline?version=1"), None);
+    assert_eq!(tl1["lanes"][1]["items"][0]["id"], json!("s1/t"));
+    assert!(tl["lanes"].as_array().unwrap().iter().any(|l| l["id"] == json!("audio/0")));
+
+    // 설정 한 번에: 규격·길이·제목·화질 선택지.
+    let (_, st) = api(&sv, "GET", &format!("/documents/{id}/settings"), None);
+    assert_eq!((st["width"].as_u64(), st["height"].as_u64(), st["fps"].as_u64()), (Some(1080), Some(1920), Some(30)));
+    assert_eq!(st["format"], json!("shorts-vertical"));
+    assert_eq!(st["meta"]["title"], json!("둘째판"));
+    assert_eq!(st["quality"], json!({"name": "standard", "x264Preset": "veryfast", "crf": 16}));
+    assert_eq!(st["catalog"]["qualities"].as_array().unwrap().len(), 3);
+
+    // 프레임: 0.2초엔 글자가 없고 1초엔 있다. 요소의 화면 위치·크기가 함께 온다.
+    let (s, f0) = api(&sv, "POST", "/frames", Some(&json!({"documentId": id, "at": 0.2})));
+    assert_eq!(s, 200, "{f0}");
+    assert!(f0["elements"].as_array().unwrap().is_empty());
+    let (_, f1) = api(&sv, "POST", "/frames", Some(&json!({"documentId": id, "at": 1.0})));
+    let e = &f1["elements"][0];
+    assert_eq!((e["id"].as_str(), e["x"].as_f64(), e["w"].as_f64(), e["h"].as_f64()), (Some("s1/t"), Some(10.0), Some(300.0), Some(120.0)));
+    let (s, png, h) = http(sv.rest, "GET", f1["url"].as_str().unwrap(), None, &[]);
+    assert_eq!(s, 200);
+    assert!(h.contains("image/png"));
+    assert_eq!(&png[1..4], b"PNG");
+    assert_eq!(api(&sv, "POST", "/frames", Some(&json!({"documentId": id, "at": 99}))).0, 400);
+
+    // 전·후 비교: 두 판의 같은 시각 프레임은 서로 다르다.
+    let (s, c) = api(&sv, "POST", &format!("/documents/{id}/comparisons"), Some(&json!({"at": 1.0})));
+    assert_eq!(s, 200, "{c}");
+    assert_eq!((c["before"]["version"].as_u64(), c["after"]["version"].as_u64()), (Some(1), Some(2)));
+    let read = |v: &Value| std::fs::read(v["png"].as_str().unwrap()).unwrap();
+    assert_ne!(read(&c["before"]), read(&c["after"]));
+
+    // 되돌리기: 1판 내용이 3판으로 쌓이고 이력은 남는다.
+    let (s, rv) = api(&sv, "POST", &format!("/documents/{id}/revert"), Some(&json!({})));
+    assert_eq!(s, 201, "{rv}");
+    assert_eq!(rv["latest"], json!(3));
+    assert_eq!(rv["versions"][2]["revertOf"], json!(1));
+    let (_, cur) = api(&sv, "GET", &format!("/documents/{id}"), None);
+    assert_eq!(cur["document"]["scenes"][0]["elements"][0]["value"], json!("첫판"));
+    assert_eq!(api(&sv, "GET", &format!("/documents/{id}?version=2"), None).1["document"]["meta"]["title"], json!("둘째판"));
+    assert_eq!(api(&sv, "GET", "/documents", None).1.as_array().unwrap().len(), 1);
+    // 그 판으로 렌더 제출하면 작업에 문서 id·판이 남는다.
+    let (_, r) = api(&sv, "POST", "/renders", Some(&json!({"documentId": id, "version": 2, "quality": "preview"})));
+    assert_eq!((r["documentId"].as_str(), r["version"].as_u64()), (Some(id.as_str()), Some(2)));
+    wait_done(&sv, r["id"].as_str().unwrap());
+}
+
+#[test]
+fn mcp_tools_over_http() {
+    let sv = start("mcp", 1);
+    let rpc = |id: u32, method: &str, params: Value| -> Value {
+        let (s, b, _) = http(sv.mcp, "POST", "/mcp", Some(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})), &[]);
+        assert_eq!(s, 200);
+        serde_json::from_slice(&b).unwrap()
+    };
+    let init = rpc(1, "initialize", json!({}));
+    assert!(init["result"]["instructions"].as_str().unwrap().contains("describe_schema"));
+    let list = rpc(2, "tools/list", json!({}));
+    let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    for n in ["describe_schema", "declarative_validate", "render_still", "render_submit", "render_status", "render_cancel", "inspect_result", "get_timeline", "get_settings",
+        "extract_beats", "find_trailer", "fetch_clip", "create_document", "add_version", "revert_version", "compare_frames"] {
+        assert!(names.contains(&n), "도구 없음: {n}");
+    }
+    // 모든 도구에 설명과 입력 스키마가 있다 — AI가 설명만 읽고 쓴다.
+    for t in list["result"]["tools"].as_array().unwrap() {
+        assert!(t["description"].as_str().unwrap().len() > 30, "{t}");
+        assert_eq!(t["inputSchema"]["type"], json!("object"));
+    }
+    let call = |id: u32, name: &str, args: Value| rpc(id, "tools/call", json!({"name": name, "arguments": args}))["result"].clone();
+    let d = call(3, "describe_schema", json!({}));
+    let desc: Value = serde_json::from_str(d["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(desc["vocabulary"]["elementKinds"], json!(["text"]));
+    assert!(desc["schema"]["properties"]["meta"].is_object());
+    // 설명 예시 문서가 실제로 스키마의 키만 쓴다 — 서버가 받아들이는 최소 문서로 검증한다.
+    let v = call(4, "declarative_validate", json!({"document": doc("MCP", 2.0)}));
+    let vv: Value = serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(vv["ok"], json!(true), "{vv}");
+    // render_still은 JSON과 이미지를 함께 준다.
+    let st = call(5, "render_still", json!({"document": doc("MCP", 2.0), "at": 1.0}));
+    assert_eq!(st["content"][1]["type"], json!("image"));
+    assert!(st["content"][1]["data"].as_str().unwrap().starts_with("iVBOR"));
+    // 오류는 isError와 공통 에러 페이로드.
+    let e = call(6, "render_status", json!({"id": "nope"}));
+    assert_eq!(e["isError"], json!(true));
+    assert!(e["content"][0]["text"].as_str().unwrap().contains("RENDER_NOT_FOUND"));
+    // 제출 → 조회까지 MCP만으로.
+    let sub = call(7, "render_submit", json!({"document": doc("MCP", 1.0), "quality": "preview"}));
+    let job: Value = serde_json::from_str(sub["content"][0]["text"].as_str().unwrap()).unwrap();
+    let id = job["id"].as_str().unwrap();
+    let t0 = Instant::now();
+    loop {
+        let s = call(8, "render_status", json!({"id": id}));
+        let j: Value = serde_json::from_str(s["content"][0]["text"].as_str().unwrap()).unwrap();
+        if j["status"] == json!("COMPLETED") {
+            assert!(j["videoUrl"].as_str().unwrap().ends_with("/video"));
+            break;
+        }
+        assert_ne!(j["status"], json!("FAILED"), "{j}");
+        assert!(t0.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(rpc(9, "nope/method", json!({}))["error"]["code"], json!(-32601));
+    // 소재를 못 받을 때(연동 API 없음)도 공통 오류로 알린다.
+    let ft = call(10, "fetch_clip", json!({"videoId": "6XGeJwsUP9c", "duration": 5}));
+    assert_eq!(ft["isError"], json!(true));
+    assert!(ft["content"][0]["text"].as_str().unwrap().contains("INTEGRATION_UNREACHABLE"));
+    // 박자 뽑기 도구는 소재 경로를 받는다.
+    let b = call(11, "extract_beats", json!({"source": Path::new(&sv.dir).join("clip.mp4").to_string_lossy(), "duration": 4}));
+    assert!(b["isError"].is_null(), "{b}");
+}

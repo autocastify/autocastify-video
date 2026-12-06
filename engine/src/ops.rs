@@ -1,0 +1,384 @@
+//! 표면이 같이 쓰는 동작 — HTTP·MCP(그리고 CLI 일부)가 이 함수들을 부른다. 입력은 JSON 객체, 출력은 JSON.
+//! 영상 문서는 요청에 직접 싣거나(`document`) 등록한 문서의 판을 가리킨다(`documentId`·`version`).
+use crate::doc::VideoDoc;
+use crate::jobs::{Jobs, Submit, Upload};
+use crate::render::Renderer;
+use crate::resolve::{self, BeatReport};
+use crate::settings::{self, Quality};
+use crate::store::Store;
+use crate::util::{new_id, ApiError, ApiResult};
+use crate::{beat, httpc, media, timeline};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub struct Ctx {
+    /// 문서 안 상대 경로(서체·소재)를 푸는 기준 폴더.
+    pub base: PathBuf,
+    /// 문서·렌더·프레임을 두는 폴더.
+    pub data: PathBuf,
+    /// autocastify 연동 API 주소(예고편 찾기·구간 내려받기). 끝에 `/`는 없다.
+    pub integration: String,
+    /// autocastify 파일 저장소 주소.
+    pub storage: String,
+    pub store: Store,
+    pub jobs: Arc<Jobs>,
+}
+
+impl Ctx {
+    pub fn new(base: PathBuf, data: PathBuf, integration: String, storage: String, workers: usize) -> Ctx {
+        let _ = std::fs::create_dir_all(data.join("frames"));
+        let jobs = Jobs::start(&data, base.clone(), storage.clone(), workers);
+        Ctx { store: Store::new(&data), base, data, integration, storage, jobs }
+    }
+}
+
+fn s_arg<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
+    a.get(k).and_then(|v| v.as_str())
+}
+
+fn f_arg(a: &Value, k: &str) -> ApiResult<Option<f64>> {
+    match a.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_f64().map(Some).ok_or_else(|| ApiError::bad("INVALID_ARGUMENT", format!("{k}는 숫자여야 한다"))),
+    }
+}
+
+fn need<'a>(a: &'a Value, k: &str) -> ApiResult<&'a str> {
+    s_arg(a, k).filter(|s| !s.is_empty()).ok_or_else(|| ApiError::bad("MISSING_ARGUMENT", format!("{k}가 필요하다")))
+}
+
+/// 문서 JSON(+판 번호).
+pub struct DocInput {
+    pub value: Value,
+    pub id: Option<String>,
+    pub version: Option<u32>,
+}
+
+/// 요청에서 문서를 꺼낸다 — `document`(직접)·`documentId`(+`version`) 중 하나. 직접 실은 문서는 `format` 이름으로 해상도·fps를 채울 수 있다.
+pub fn doc_input(ctx: &Ctx, a: &Value) -> ApiResult<DocInput> {
+    match (a.get("document"), s_arg(a, "documentId")) {
+        (Some(d), None) if d.is_object() => {
+            let mut v = d.clone();
+            if let Some(f) = s_arg(a, "format") {
+                settings::apply_format(&mut v, f).map_err(|m| ApiError::bad("INVALID_FORMAT", m))?;
+            }
+            Ok(DocInput { value: v, id: None, version: None })
+        }
+        (None, Some(id)) => {
+            let ver = a.get("version").and_then(|v| v.as_u64()).map(|v| v as u32);
+            let (value, version) = ctx.store.get(id, ver)?;
+            Ok(DocInput { value, id: Some(id.to_string()), version: Some(version) })
+        }
+        (Some(_), Some(_)) => Err(ApiError::bad("AMBIGUOUS_DOCUMENT", "document와 documentId는 함께 쓸 수 없다")),
+        _ => Err(ApiError::bad("MISSING_DOCUMENT", "document(문서 JSON) 또는 documentId가 필요하다")),
+    }
+}
+
+fn problems_json(p: &[crate::validate::Problem]) -> Vec<Value> {
+    p.iter().map(|p| json!({"path": p.path, "message": p.message})).collect()
+}
+
+/// 구조를 읽고 박자를 풀어 검증한다. 문제가 있으면 `Ok(Err(문제 목록))`.
+pub fn prepare(ctx: &Ctx, v: &Value) -> ApiResult<Result<(VideoDoc, BeatReport), Vec<Value>>> {
+    let d: VideoDoc = match serde_json::from_value(v.clone()) {
+        Ok(d) => d,
+        Err(e) => return Ok(Err(vec![json!({"path": "(문서 구조)", "message": e.to_string()})])),
+    };
+    Ok(resolve::prepare(d, &ctx.base).map_err(|p| problems_json(&p)))
+}
+
+/// 검증을 통과해야 하는 동작용 — 문제가 있으면 400.
+fn prepared(ctx: &Ctx, v: &Value) -> ApiResult<(VideoDoc, BeatReport)> {
+    prepare(ctx, v)?.map_err(|d| ApiError::bad("VALIDATION_FAILED", format!("영상 문서에 문제가 {}건 있다", d.len())).with_details(d))
+}
+
+/// 문서 검증(렌더 없음). 문서에 문제가 있어도 요청은 정상이라 `ok:false`와 문제 목록을 돌려준다.
+pub fn validate(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
+    let inp = doc_input(ctx, a)?;
+    Ok(match prepare(ctx, &inp.value)? {
+        Ok((d, rep)) => json!({"ok": true, "frames": d.total_frames(), "seconds": d.total_frames() as f64 / d.fps as f64, "audioTracks": d.audio.len(), "beats": rep, "settings": settings::summary(&d)}),
+        Err(p) => json!({"ok": false, "problems": p}),
+    })
+}
+
+fn save_frame(ctx: &Ctx, d: &VideoDoc, at: f64) -> ApiResult<(Value, String)> {
+    let n = (at * d.fps as f64).round() as u32;
+    let r = Renderer::new(d.clone(), &ctx.base).map_err(ApiError::internal)?;
+    if n >= d.total_frames() {
+        return Err(ApiError::bad("FRAME_OUT_OF_RANGE", format!("{at}초는 영상 밖이다(길이 {:.3}초)", d.total_frames() as f64 / d.fps as f64)));
+    }
+    let pm = r.frame_at(n).map_err(ApiError::internal)?;
+    let name = format!("{}.png", new_id());
+    let path = ctx.data.join("frames").join(&name);
+    pm.save_png(&path).map_err(ApiError::internal)?;
+    Ok((json!({"frame": n, "at": n as f64 / d.fps as f64, "png": path.to_string_lossy(), "url": format!("/video/apis/files/frames/{name}")}), path.to_string_lossy().to_string()))
+}
+
+/// 프레임 한 장(PNG)과 그 시각에 보이는 요소별 화면 위치·크기.
+pub fn frame(ctx: &Ctx, a: &Value) -> ApiResult<(Value, String)> {
+    let inp = doc_input(ctx, a)?;
+    let at = f_arg(a, "at")?.ok_or_else(|| ApiError::bad("MISSING_ARGUMENT", "at(초)가 필요하다"))?;
+    if at < 0.0 {
+        return Err(ApiError::bad("INVALID_ARGUMENT", "at은 0 이상"));
+    }
+    let (d, _) = prepared(ctx, &inp.value)?;
+    let (mut out, path) = save_frame(ctx, &d, at)?;
+    out["ok"] = json!(true);
+    out["width"] = json!(d.width);
+    out["height"] = json!(d.height);
+    out["elements"] = timeline::elements_at(&d, at)["elements"].clone();
+    out["scene"] = timeline::elements_at(&d, at)["scene"].clone();
+    out["documentId"] = json!(inp.id);
+    out["version"] = json!(inp.version);
+    Ok((out, path))
+}
+
+pub fn timeline_of(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
+    let inp = doc_input(ctx, a)?;
+    let (d, rep) = prepared(ctx, &inp.value)?;
+    let mut v = timeline::timeline(&d, &rep);
+    v["documentId"] = json!(inp.id);
+    v["version"] = json!(inp.version);
+    Ok(v)
+}
+
+/// 지금 판의 설정 전부 — 규격·길이·소리·알림 정보·화질 선택지.
+pub fn settings_of(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
+    let inp = doc_input(ctx, a)?;
+    let (d, _) = prepared(ctx, &inp.value)?;
+    let mut v = settings::summary(&d);
+    v["documentId"] = json!(inp.id);
+    v["version"] = json!(inp.version);
+    v["catalog"] = settings::catalog();
+    Ok(v)
+}
+
+/// 두 판의 같은 시각 프레임을 전·후로 뽑는다. `before`·`after`는 판 번호(기본: 최신 바로 앞 판과 최신 판).
+pub fn compare(ctx: &Ctx, a: &Value) -> ApiResult<(Value, Vec<String>)> {
+    let id = need(a, "documentId")?;
+    let at = f_arg(a, "at")?.ok_or_else(|| ApiError::bad("MISSING_ARGUMENT", "at(초)가 필요하다"))?;
+    let hist = ctx.store.history(id)?;
+    let latest = hist["latest"].as_u64().unwrap_or(1) as u32;
+    let after = a.get("after").and_then(|v| v.as_u64()).map_or(latest, |v| v as u32);
+    let before = a.get("before").and_then(|v| v.as_u64()).map_or(after.saturating_sub(1).max(1), |v| v as u32);
+    let mut out = json!({"ok": true, "documentId": id, "at": at});
+    let mut paths = vec![];
+    for (key, ver) in [("before", before), ("after", after)] {
+        let (v, ver) = ctx.store.get(id, Some(ver))?;
+        let (d, _) = prepared(ctx, &v)?;
+        let (mut f, p) = save_frame(ctx, &d, at)?;
+        f["version"] = json!(ver);
+        out[key] = f;
+        paths.push(p);
+    }
+    Ok((out, paths))
+}
+
+/// 결과 MP4 검사 — 코덱·해상도·fps·프레임 수·길이. 렌더 작업이 있으면 요청한 값과 맞는지도 낸다.
+pub fn inspect_path(path: &str) -> ApiResult<Value> {
+    if !Path::new(path).exists() {
+        return Err(ApiError::not_found("FILE_NOT_FOUND", format!("파일이 없다: {path}")));
+    }
+    media::inspect(path).map_err(|e| ApiError::bad("INSPECT_FAILED", format!("{e:#}")))
+}
+
+pub fn inspect_render(ctx: &Ctx, id: &str) -> ApiResult<Value> {
+    let path = ctx.jobs.video_path(id)?;
+    let job = ctx.jobs.get(id)?;
+    let mut v = inspect_path(&path.to_string_lossy())?;
+    let expect = job["frames"].as_u64();
+    let got = v["streams"][0]["nb_read_frames"].as_str().and_then(|s| s.parse::<u64>().ok());
+    v["expected"] = json!({"frames": expect, "fps": job["fps"]});
+    v["frameCountMatches"] = json!(expect.is_some() && expect == got);
+    Ok(v)
+}
+
+/// 소재의 소리에서 박자 시각을 뽑는다.
+pub fn beats(a: &Value) -> ApiResult<Value> {
+    let src = need(a, "source")?;
+    let start = f_arg(a, "start")?.unwrap_or(0.0);
+    let dur = f_arg(a, "duration")?.unwrap_or(60.0);
+    let minc = f_arg(a, "minConfidence")?.unwrap_or(beat::DEFAULT_MIN_CONFIDENCE);
+    let mode = match s_arg(a, "mode") {
+        Some(m) => beat::Mode::parse(m).ok_or_else(|| ApiError::bad("INVALID_ARGUMENT", "mode는 auto|grid|onset"))?,
+        None => beat::Mode::Auto,
+    };
+    let b = beat::detect(src, start, dur, mode, minc).map_err(|e| ApiError::bad("BEATS_FAILED", format!("{e:#}")))?;
+    Ok(json!({"kind": b.as_ref().map(|b| b.kind), "bpm": b.as_ref().and_then(|b| b.bpm), "confidence": b.as_ref().map(|b| b.confidence),
+        "minConfidence": minc, "beats": b.map(|b| b.times)}))
+}
+
+/// 렌더 제출 — 문서를 검증하고 큐에 올린다. 문제가 있으면 큐에 넣지 않고 400.
+pub fn submit_render(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
+    let inp = doc_input(ctx, a)?;
+    let quality = Quality::from_json(a.get("quality")).map_err(|m| ApiError::bad("INVALID_QUALITY", m))?;
+    let (doc, beats) = prepared(ctx, &inp.value)?;
+    let upload = match a.get("upload") {
+        None | Some(Value::Null) => None,
+        Some(u) => {
+            let bucket = need(u, "bucket")?.to_string();
+            let object_key = need(u, "objectKey")?.to_string();
+            check_bucket(&ctx.storage, &bucket)?;
+            Some(Upload { bucket, object_key })
+        }
+    };
+    Ok(ctx.jobs.submit(Submit {
+        doc,
+        beats,
+        document_id: inp.id,
+        version: inp.version,
+        quality,
+        upload,
+        source_run_id: s_arg(a, "sourceRunId").map(String::from),
+        source_step: s_arg(a, "sourceStep").map(String::from),
+    }))
+}
+
+/// 저장소에 버킷이 있는지 — 없으면 저장소가 준 오류를 그대로 돌려준다(엔진은 버킷을 만들지 않는다).
+fn check_bucket(storage: &str, bucket: &str) -> ApiResult<()> {
+    let url = format!("{storage}/file-storage/apis/buckets/{bucket}");
+    let r = httpc::get_json(&url, 10).map_err(|e| ApiError::new(502, "STORAGE_UNREACHABLE", format!("파일 저장소에 닿지 못했다: {e:#}")))?;
+    if r.status == 200 {
+        return Ok(());
+    }
+    Err(ApiError::new(if r.status == 404 { 404 } else { 502 }, "UPLOAD_BUCKET_UNAVAILABLE", format!("파일 저장소 응답 {}: {}", r.status, String::from_utf8_lossy(&r.body))))
+}
+
+/// MP4를 파일 저장소에 올리고 `{bucket, objectKey, id, contentUrl, url}`을 돌려준다.
+pub fn upload_file(storage: &str, bucket: &str, object_key: &str, path: &Path) -> Result<Value, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let url = format!("{storage}/file-storage/apis/buckets/{bucket}/files");
+    let name = object_key.rsplit('/').next().unwrap_or("video.mp4");
+    let r = httpc::post_multipart(&url, &[("objectKey", object_key)], name, "video/mp4", &bytes, 600).map_err(|e| format!("{e:#}"))?;
+    if r.status != 201 && r.status != 200 {
+        return Err(format!("응답 {}: {}", r.status, String::from_utf8_lossy(&r.body)));
+    }
+    let v = r.json();
+    let content = v["contentUrl"].as_str().unwrap_or_default().to_string();
+    Ok(json!({"bucket": bucket, "objectKey": object_key, "id": v["id"], "contentUrl": content, "url": format!("{}{}", storage, content)}))
+}
+
+// ---- 문서 등록·판 ----
+
+fn name_of(a: &Value) -> ApiResult<String> {
+    Ok(need(a, "name")?.to_string())
+}
+
+/// 새 문서를 등록한다(1판). 문서는 검증을 통과해야 한다. `format`을 주면 문서에 없는 width·height·fps를 그 규격으로 채운다.
+pub fn document_create(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
+    let inp = doc_input(ctx, &json!({"document": a.get("document"), "format": a.get("format")}))?;
+    prepared(ctx, &inp.value)?;
+    let idx = ctx.store.create(&name_of(a)?, &inp.value, s_arg(a, "note"))?;
+    Ok(idx)
+}
+
+/// 등록한 문서에 새 판을 쌓는다.
+pub fn document_add_version(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
+    let id = need(a, "documentId")?;
+    let mut v = a.get("document").cloned().ok_or_else(|| ApiError::bad("MISSING_DOCUMENT", "document가 필요하다"))?;
+    if let Some(f) = s_arg(a, "format") {
+        settings::apply_format(&mut v, f).map_err(|m| ApiError::bad("INVALID_FORMAT", m))?;
+    }
+    prepared(ctx, &v)?;
+    ctx.store.add_version(id, &v, s_arg(a, "note"), None)
+}
+
+pub fn document_revert(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
+    let id = need(a, "documentId")?;
+    ctx.store.revert(id, a.get("toVersion").and_then(|v| v.as_u64()).map(|v| v as u32))
+}
+
+pub fn document_get(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
+    let id = need(a, "documentId")?;
+    let (doc, version) = ctx.store.get(id, a.get("version").and_then(|v| v.as_u64()).map(|v| v as u32))?;
+    Ok(json!({"documentId": id, "version": version, "document": doc, "history": ctx.store.history(id)?["versions"]}))
+}
+
+pub fn document_list(ctx: &Ctx) -> ApiResult<Value> {
+    ctx.store.list()
+}
+
+// ---- autocastify 연동: 소재 찾기·받기 ----
+
+/// 작품 제목으로 공식 예고편(YouTube 영상 id)을 찾는다 — 연동 API `POST /integration/apis/trailers/lookup`.
+pub fn find_trailer(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
+    let title = need(a, "title")?;
+    let key = match s_arg(a, "key") {
+        Some(k) => k.to_string(),
+        None => {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            title.hash(&mut h);
+            format!("video-engine:{:016x}", h.finish())
+        }
+    };
+    let mut item = json!({"key": key, "title": title});
+    if let Some(s) = s_arg(a, "season") {
+        item["season"] = json!(s);
+    }
+    let url = format!("{}/integration/apis/trailers/lookup", ctx.integration);
+    relay(httpc::post_json(&url, &json!({"items": [item], "searchLimit": 5}), 60), "연동 API(예고편 찾기)")
+}
+
+/// YouTube 영상의 한 구간을 받아 파일 저장소에 올리고 소재 주소(`videoUrl`)를 돌려준다 — `POST /integration/apis/youtube/clips`.
+pub fn fetch_clip(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
+    let vid = need(a, "videoId")?;
+    let start = f_arg(a, "start")?.unwrap_or(0.0);
+    let dur = f_arg(a, "duration")?.ok_or_else(|| ApiError::bad("MISSING_ARGUMENT", "duration(초)이 필요하다"))?;
+    let bucket = s_arg(a, "bucket").unwrap_or("switch-game-video");
+    let mut body = json!({"videoId": vid, "startSeconds": start, "durationSeconds": dur, "bucketName": bucket, "maxHeight": a.get("maxHeight").and_then(|v| v.as_u64()).unwrap_or(1080)});
+    body["objectKey"] = json!(s_arg(a, "objectKey").map_or_else(|| format!("video-engine-test/{vid}-{start}-{dur}.mp4"), String::from));
+    let url = format!("{}/integration/apis/youtube/clips", ctx.integration);
+    relay(httpc::post_json(&url, &body, 900), "연동 API(구간 내려받기)")
+}
+
+fn relay(r: anyhow::Result<httpc::Response>, what: &str) -> ApiResult<Value> {
+    let r = r.map_err(|e| ApiError::new(502, "INTEGRATION_UNREACHABLE", format!("{what}에 닿지 못했다: {e:#}")))?;
+    if (200..300).contains(&r.status) {
+        Ok(r.json())
+    } else {
+        Err(ApiError::new(502, "INTEGRATION_FAILED", format!("{what} 응답 {}: {}", r.status, String::from_utf8_lossy(&r.body))))
+    }
+}
+
+// ---- AI가 문서를 쓰는 데 필요한 것 ----
+
+/// 스키마 위치와 어휘 — 엔진이 그릴 수 있는 것이 곧 스키마다.
+pub fn describe() -> Value {
+    json!({
+        "schemaPath": "schema/videodoc.v1.schema.json",
+        "schema": serde_json::from_str::<Value>(include_str!("../../schema/videodoc.v1.schema.json")).unwrap_or(Value::Null),
+        "vocabulary": {
+            "elementKinds": ["text"],
+            "elementKindsNote": "스키마에는 shape·image도 있지만 v1 엔진은 text만 그린다 — 다른 종류는 검증이 거절한다",
+            "effects": ["shake", "flash"],
+            "transitions": ["cut", "fade", "flash"],
+            "motionPresets": ["fade-up", "scale-in", "slide-left", "slide-right", "fade"],
+            "clipFit": ["cover", "contain"],
+            "textAlign": ["left", "center", "right"],
+            "sourceKinds": ["video", "audio"],
+            "beatModes": ["auto", "grid", "onset"],
+            "beatReferences": "untilBeat(장면 끝)·motion.onBeat·visible.fromBeat·effect.atBeat — seconds류와 함께 쓰지 않는다. 박자는 beats.track번 소리 트랙에서 뽑거나 beats.times에 직접 적는다",
+        },
+        "fonts": {"default": "assets/fonts/NotoSansKR-ksx1001.woff2", "note": "theme.font.<이름>에 서체 파일 경로(서버 기준 폴더 기준 상대 경로 또는 절대 경로)를 적고 style.font에서 그 이름을 쓴다. 한글 글자는 서체에 글리프가 있어야 한다"},
+        "sources": "sources.<이름>.path는 파일 경로 또는 http(s) 주소. fetch_clip이 돌려주는 videoUrl을 그대로 쓴다",
+        "settings": settings::catalog(),
+        "minimalExample": {
+            "version": 1,
+            "meta": {"title": "제목", "description": "설명", "tags": ["태그"]},
+            "theme": {"color": {"accent": "#ffd23f"}, "font": {"display": "assets/fonts/NotoSansKR-ksx1001.woff2"}},
+            "sources": {"game": {"kind": "video", "path": "https://…/clip.mp4"}},
+            "audio": [{"source": "game", "in": 0, "out": 12, "at": 0}],
+            "beats": {"track": 0, "mode": "auto"},
+            "scenes": [
+                {"id": "s1", "untilBeat": 2, "background": {"clip": {"source": "game", "in": 0, "sync": true, "fit": "cover"}},
+                 "elements": [{"id": "title", "kind": "text", "value": "제목 글자", "box": {"x": 60, "y": 1200, "w": 960, "h": 240},
+                    "style": {"font": "display", "size": 96, "color": "$accent", "align": "center", "stroke": {"color": "#000000", "width": 6}},
+                    "motion": {"preset": "scale-in", "duration": 0.6}}]},
+                {"id": "s2", "seconds": 4, "transition": {"kind": "fade", "seconds": 0.3}, "background": {"clip": {"source": "game", "in": 4, "sync": true}}}
+            ],
+            "usedWith": "format(\"shorts-vertical\")를 create_document에 주면 width·height·fps를 채운다"
+        },
+    })
+}

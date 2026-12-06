@@ -9,6 +9,13 @@ use std::path::PathBuf;
 use tiny_skia::{Color, FillRule, FilterQuality, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapPaint, PixmapRef, Rect, Transform};
 use tiny_skia::Stroke as SkStroke;
 
+/// 렌더 진행·취소 손잡이 — 서버 작업이 진행 프레임을 읽고 취소를 건다.
+#[derive(Default)]
+pub struct Control {
+    pub done: std::sync::atomic::AtomicU32,
+    pub cancel: std::sync::atomic::AtomicBool,
+}
+
 pub struct Renderer {
     pub doc: VideoDoc,
     base: PathBuf,
@@ -394,8 +401,8 @@ impl Renderer {
         Ok(self.transition(si, n, cur, || if si > 0 { this.single(si - 1, nf_prev - 1).ok() } else { None }))
     }
 
-    /// 문서 → MP4. 진행은 stderr에 한 줄씩.
-    pub fn render(&self, out: &str) -> Result<()> {
+    /// 화질을 정하고, `ctl`이 있으면 진행 프레임 수를 올리며 취소 요청을 확인한다(서버 렌더 작업용).
+    pub fn render_with(&self, out: &str, q: &crate::settings::Quality, ctl: Option<&Control>) -> Result<()> {
         let total = self.doc.total_frames();
         let mut tracks = Vec::new();
         for a in &self.doc.audio {
@@ -405,7 +412,7 @@ impl Renderer {
             let to = a.out.unwrap_or(crate::media::probe_duration(&path)?);
             tracks.push(media::AudioInput { path, from, to, at: a.at.unwrap_or(0.0), volume: a.volume.unwrap_or(1.0), fade_in: a.fade_in.unwrap_or(0.0), fade_out: a.fade_out.unwrap_or(0.0) });
         }
-        let mut enc = media::spawn_encoder(out, self.doc.width, self.doc.height, self.doc.fps, &tracks, total as f64 / self.doc.fps as f64)?;
+        let mut enc = media::spawn_encoder(out, self.doc.width, self.doc.height, self.doc.fps, &tracks, total as f64 / self.doc.fps as f64, q)?;
         let mut si_in = enc.stdin.take().unwrap();
         let mut prev: Option<Pixmap> = None;
         let mut done = 0u32;
@@ -431,7 +438,15 @@ impl Renderer {
                 si_in.write_all(out_f.data())?;
                 last = Some(out_f);
                 done += 1;
-                if done % 30 == 0 {
+                if let Some(c) = ctl {
+                    c.done.store(done, std::sync::atomic::Ordering::Relaxed);
+                    if c.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        drop(si_in);
+                        let _ = enc.kill();
+                        let _ = enc.wait();
+                        anyhow::bail!("취소됨");
+                    }
+                } else if done % 30 == 0 {
                     eprintln!("프레임 {done}/{total}");
                 }
             }
