@@ -90,11 +90,16 @@ pub fn timeline(doc: &VideoDoc, beats: &BeatReport) -> Value {
 }
 
 /// 시각 `at`(초)에 보이는 요소별 화면 위치·크기 — 미리보기에서 눌러 고르게 한다. 위에 그려지는 요소(나중 요소)가 뒤에 온다.
-pub fn elements_at(doc: &VideoDoc, at: f64) -> Value {
+///
+/// `x`·`y`·`w`·`h`는 그 시각에 **실제 그려진 자리**(모션의 이동·배율, 글자의 실제 폭·높이, 가림막 등장의 열린 폭 반영 — 렌더와 같은
+/// 계산 `Renderer::element_rect`)이고, `box`는 문서의 원래 박스다. 아직 아무것도 안 그려졌으면(`drawn: false`) `x…h`는 `box`와 같다.
+/// 서체를 못 읽으면(`base` 기준) 모든 요소가 `drawn: false`·`box` 값으로 나온다.
+pub fn elements_at(doc: &VideoDoc, base: &std::path::Path, at: f64) -> Value {
     let spans = scene_spans(doc);
     let fps = doc.fps as f64;
     let frame = (at * fps).round();
     let t = frame / fps;
+    let layout = crate::render::Renderer::for_layout(doc.clone(), base).ok();
     let mut out = vec![];
     let mut scene_id = Value::Null;
     for (si, s) in doc.scenes.iter().enumerate() {
@@ -108,9 +113,14 @@ pub fn elements_at(doc: &VideoDoc, at: f64) -> Value {
             if t + 1e-9 < from || t >= to - 1e-9 {
                 continue;
             }
+            let local_from = e.visible.as_ref().and_then(|v| v.from_seconds).unwrap_or(0.0);
+            let rect = layout.as_ref().and_then(|r| r.element_rect(e, t - start, local_from));
+            let (x, y, w, h) = rect.map_or((e.bx.x, e.bx.y, e.bx.w, e.bx.h), |(x, y, w, h)| (x, y, w, h));
+            let r1 = |v: f32| (v as f64 * 10.0).round() / 10.0;
             out.push(json!({
                 "id": format!("{}/{}", s.id, e.id), "scene": s.id, "element": e.id, "kind": e.kind, "text": e.value,
-                "x": e.bx.x, "y": e.bx.y, "w": e.bx.w, "h": e.bx.h,
+                "x": r1(x), "y": r1(y), "w": r1(w), "h": r1(h), "drawn": rect.is_some(),
+                "box": {"x": e.bx.x, "y": e.bx.y, "w": e.bx.w, "h": e.bx.h},
             }));
         }
     }

@@ -220,3 +220,37 @@ pub fn resolve_image(path: &str, base: &std::path::Path) -> Result<std::path::Pa
     }
     Ok(file)
 }
+
+/// 검은 프레임·멈춘 구간 탐지(ffmpeg `blackdetect`·`freezedetect`, 화면을 1/4로 줄여 읽는다). 구간은 `(시작초, 끝초)`.
+/// 검은 구간: 0.3초 이상, 화소의 98%가 밝기 10% 이하. 멈춘 구간: 0.7초 이상, 프레임 사이 변화가 -60dB 이하.
+pub fn detect_anomalies(path: &str, duration: f64) -> Result<(Vec<(f64, f64)>, Vec<(f64, f64)>)> {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "info", "-nostats", "-i", path, "-an", "-vf", "scale=iw/4:-2,blackdetect=d=0.3:pix_th=0.10:pic_th=0.98,freezedetect=n=-60dB:d=0.7", "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .output()
+        .context("ffmpeg 탐지 실행 실패")?;
+    if !out.status.success() {
+        bail!("ffmpeg 탐지 실패: {}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or(""));
+    }
+    let log = String::from_utf8_lossy(&out.stderr);
+    let num = |line: &str, key: &str| -> Option<f64> { line.split(key).nth(1)?.trim_start_matches(':').split_whitespace().next()?.parse().ok() };
+    let (mut black, mut frozen) = (vec![], vec![]);
+    let mut fstart: Option<f64> = None;
+    for line in log.lines() {
+        if line.contains("blackdetect") && line.contains("black_start") {
+            if let (Some(a), Some(b)) = (num(line, "black_start:"), num(line, "black_end:")) {
+                black.push((a, b));
+            }
+        } else if let Some(a) = line.split("freeze_start:").nth(1).and_then(|x| x.trim().parse::<f64>().ok()) {
+            fstart = Some(a);
+        } else if let Some(b) = line.split("freeze_end:").nth(1).and_then(|x| x.trim().parse::<f64>().ok()) {
+            if let Some(a) = fstart.take() {
+                frozen.push((a, b));
+            }
+        }
+    }
+    if let Some(a) = fstart {
+        frozen.push((a, duration)); // 끝까지 멈춘 채 끝난 영상은 freeze_end가 안 찍힌다
+    }
+    Ok((black, frozen))
+}

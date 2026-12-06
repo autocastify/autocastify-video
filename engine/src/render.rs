@@ -175,8 +175,50 @@ fn box_blur(px: &mut [u8], w: usize, h: usize, r: usize) {
     }
 }
 
+struct G {
+    path: Path,
+    cx: f32,
+    cy: f32,
+    x: f32,
+    y: f32,
+    e: f32,
+    adv: f32,
+}
+
+struct TextLayout<'a> {
+    gl: Vec<G>,
+    lines: usize,
+    lh: f32,
+    size: f32,
+    ascent: f32,
+    descent: f32,
+    _font: std::marker::PhantomData<&'a ()>,
+}
+
+/// 글리프 하나의 변환 — 글리프 로컬 좌표(기준선 원점)를 화면 좌표로. 프리셋의 이동·배율을 진행도 `g.e`로 계산한다.
+fn glyph_tf(preset: &str, g: &G, ox: f32, oy: f32, org: (f32, f32)) -> Transform {
+    let (mut dx, mut dy, mut sc) = (0.0, 0.0, 1.0);
+    match preset {
+        "fade-up" => dy = (1.0 - g.e) * 40.0,
+        "scale-in" => sc = 0.6 + 0.4 * g.e,
+        "slide-left" => dx = (1.0 - g.e) * 160.0,
+        "slide-right" => dx = -(1.0 - g.e) * 160.0,
+        _ => {}
+    }
+    Transform::from_translate(-g.cx, -g.cy).post_scale(sc, sc).post_translate(g.cx + g.x + dx + ox - org.0, g.cy + g.y + dy + oy - org.1)
+}
+
 impl Renderer {
     pub fn new(doc: VideoDoc, base: &std::path::Path) -> Result<Renderer> {
+        Self::build(doc, base, true)
+    }
+
+    /// 요소 위치 계산용 — 서체만 읽고 이미지·소재는 건드리지 않는다.
+    pub fn for_layout(doc: VideoDoc, base: &std::path::Path) -> Result<Renderer> {
+        Self::build(doc, base, false)
+    }
+
+    fn build(doc: VideoDoc, base: &std::path::Path, load_images: bool) -> Result<Renderer> {
         let mut fonts = HashMap::new();
         let mut used: std::collections::BTreeSet<(String, u32)> = Default::default();
         for sc in &doc.scenes {
@@ -197,7 +239,7 @@ impl Renderer {
         }
         let mut images = HashMap::new();
         for sc in &doc.scenes {
-            for e in sc.elements.iter().filter(|e| e.kind == "image") {
+            for e in sc.elements.iter().filter(|e| load_images && e.kind == "image") {
                 let key = e.source.clone().unwrap_or_default();
                 if images.contains_key(&key) {
                     continue;
@@ -419,25 +461,17 @@ impl Renderer {
         pm.draw_pixmap(0, 0, img.as_ref(), &paint, tr, mask.as_ref());
     }
 
-    fn draw_text(&self, pm: &mut Pixmap, e: &Element, t: f64, from: f64, full: bool) {
+    /// 글자 요소의 글리프 배치(줄바꿈·정렬·글자별 모션 진행도). 그리기와 요소 위치 계산이 같은 배치를 쓴다.
+    fn text_layout(&self, e: &Element, t: f64, from: f64, full: bool) -> TextLayout<'_> {
         let st = e.style.clone().unwrap_or_default();
         let font = &self.fonts[&(st.font.clone().unwrap_or_else(|| "display".into()), st.weight.unwrap_or(400))];
         let size = st.size.unwrap_or(64.0);
         let text = e.value.clone().unwrap_or_default();
         let lines = wrap(font, &text, size, e.bx.w);
         let lh = size * st.line_height.unwrap_or(1.25);
-        let ascent = font.ascent_unscaled() * size / font.units_per_em().unwrap_or(1000.0);
-        let opacity = st.opacity.unwrap_or(1.0);
-        let stroke_w = st.stroke.as_ref().map_or(0.0, |s| s.width);
-        // 글리프 목록 만들기: (path, 위치, 진행도)
-        struct G {
-            path: Path,
-            cx: f32,
-            cy: f32,
-            x: f32,
-            y: f32,
-            e: f32,
-        }
+        let upm = font.units_per_em().unwrap_or(1000.0);
+        let ascent = font.ascent_unscaled() * size / upm;
+        let descent = -font.descent_unscaled() * size / upm;
         let mut gl: Vec<G> = vec![];
         let mut idx = 0usize;
         for (li, line) in lines.iter().enumerate() {
@@ -455,32 +489,87 @@ impl Renderer {
                 let prog = if e.motion.is_none() || full { 1.0 } else { ease_out(((t - from - d) / dur.max(1e-3)) as f32) };
                 if !ch.is_whitespace() {
                     if let Some(path) = glyph_path(font, ch, size) {
-                        gl.push(G { path, cx: a / 2.0, cy: -size * 0.35, x, y, e: prog });
+                        gl.push(G { path, cx: a / 2.0, cy: -size * 0.35, x, y, e: prog, adv: a });
                     }
                 }
                 x += a;
                 idx += 1;
             }
         }
-        let preset = e.motion.as_ref().map(|m| m.preset.as_str()).unwrap_or("");
-        let xf = |g: &G, ox: f32, oy: f32, org: (f32, f32)| {
-            let (mut dx, mut dy, mut sc) = (0.0, 0.0, 1.0);
-            match preset {
-                "fade-up" => dy = (1.0 - g.e) * 40.0,
-                "scale-in" => sc = 0.6 + 0.4 * g.e,
-                "slide-left" => dx = (1.0 - g.e) * 160.0,
-                "slide-right" => dx = -(1.0 - g.e) * 160.0,
-                _ => {}
+        TextLayout { gl, lines: lines.len(), lh, size, ascent, descent, _font: std::marker::PhantomData }
+    }
+
+    /// 그 시각(장면 안 시각 `t`, 보이기 시작한 시각 `from`)에 요소가 실제로 그려지는 사각형 `(x, y, w, h)`.
+    /// 모션의 이동·배율, 글자의 실제 폭·높이(글리프 칸의 합), 테두리 두께, 가림막 등장의 열린 폭을 반영한다. 아직 아무것도 안 나왔으면 None.
+    /// 그림자·글로우의 번짐은 넣지 않는다. 그리기와 같은 `text_layout`·`glyph_tf`·`box_motion`을 쓴다.
+    pub fn element_rect(&self, e: &Element, t: f64, from: f64) -> Option<(f32, f32, f32, f32)> {
+        let wipe = e.motion.as_ref().filter(|m| m.preset == "wipe-in");
+        let rect = if e.kind == "text" {
+            let st = e.style.clone().unwrap_or_default();
+            let lay = self.text_layout(e, t, from, wipe.is_some());
+            let preset = e.motion.as_ref().map(|m| m.preset.as_str()).unwrap_or("");
+            let sw = st.stroke.as_ref().map_or(0.0, |s| s.width);
+            let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for g in lay.gl.iter().filter(|g| g.e > 0.0) {
+                let tr = glyph_tf(preset, g, 0.0, 0.0, (0.0, 0.0));
+                // 글리프 칸: 진행폭 × (ascent+descent). 글리프 기준점(g.x, g.y)이 기준선이다.
+                for (px, py) in [(g.x, g.y - lay.ascent), (g.x + g.adv, g.y - lay.ascent), (g.x, g.y + lay.descent), (g.x + g.adv, g.y + lay.descent)] {
+                    let mut p = tiny_skia::Point::from_xy(px - g.x, py - g.y);
+                    // glyph_tf는 글리프 로컬 좌표(기준선 원점)를 받는다
+                    tr.map_points(std::slice::from_mut(&mut p));
+                    x0 = x0.min(p.x - sw);
+                    y0 = y0.min(p.y - sw);
+                    x1 = x1.max(p.x + sw);
+                    y1 = y1.max(p.y + sw);
+                }
             }
-            Transform::from_translate(-g.cx, -g.cy).post_scale(sc, sc).post_translate(g.cx + g.x + dx + ox - org.0, g.cy + g.y + dy + oy - org.1)
+            if x0 > x1 {
+                return None;
+            }
+            (x0, y0, x1 - x0, y1 - y0)
+        } else {
+            let (ma, dx, dy, sc) = Self::box_motion(e, t, from, wipe.is_some());
+            if ma <= 0.0 {
+                return None;
+            }
+            let b = &e.bx;
+            let (cx, cy) = (b.x + b.w / 2.0 + dx, b.y + b.h / 2.0 + dy);
+            let sw = if e.kind == "shape" { e.style.as_ref().and_then(|s| s.stroke.as_ref()).map_or(0.0, |s| s.width / 2.0) } else { 0.0 };
+            (cx - b.w * sc / 2.0 - sw, cy - b.h * sc / 2.0 - sw, b.w * sc + 2.0 * sw, b.h * sc + 2.0 * sw)
         };
+        if let Some(m) = wipe {
+            // 그리기와 같은 가림판: 왼쪽 경계에서 (박스 폭+양쪽 여백) × 진행도만큼 열린다
+            let prog = ease_out(((t - from - m.delay.unwrap_or(0.0)) / m.duration.unwrap_or(0.5).max(1e-3)) as f32);
+            if prog <= 0.0 {
+                return None;
+            }
+            let margin = (e.bx.h * 0.5).max(60.0);
+            let right = e.bx.x - margin + (e.bx.w + 2.0 * margin) * prog;
+            let w = right.min(rect.0 + rect.2) - rect.0;
+            if w <= 0.0 {
+                return None;
+            }
+            return Some((rect.0, rect.1, w, rect.3));
+        }
+        Some(rect)
+    }
+
+    fn draw_text(&self, pm: &mut Pixmap, e: &Element, t: f64, from: f64, full: bool) {
+        let st = e.style.clone().unwrap_or_default();
+        let lay = self.text_layout(e, t, from, full);
+        let (size, lh, nlines) = (lay.size, lay.lh, lay.lines);
+        let opacity = st.opacity.unwrap_or(1.0);
+        let stroke_w = st.stroke.as_ref().map_or(0.0, |s| s.width);
+        let gl = lay.gl;
+        let preset = e.motion.as_ref().map(|m| m.preset.as_str()).unwrap_or("");
+        let xf = |g: &G, ox: f32, oy: f32, org: (f32, f32)| glyph_tf(preset, g, ox, oy, org);
         // 그림자: 박스 주변 레이어에 그려 흐린 뒤 합성
         if let Some(sh) = &st.shadow {
             let blur = sh.blur.unwrap_or(0.0);
             let m = (blur * 2.0 + stroke_w * 2.0 + size).ceil();
             let org = (e.bx.x - m, e.bx.y - m);
             let lw = (e.bx.w + 2.0 * m).ceil() as u32;
-            let lhh = (lines.len() as f32 * lh + 2.0 * m + size).ceil() as u32;
+            let lhh = (nlines as f32 * lh + 2.0 * m + size).ceil() as u32;
             if let Some(mut layer) = Pixmap::new(lw, lhh) {
                 for g in &gl {
                     if g.e <= 0.0 {

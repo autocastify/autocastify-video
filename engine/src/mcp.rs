@@ -30,7 +30,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": true}},
         {"name": "declarative_validate", "description": "영상 문서를 렌더 전에 검증한다(렌더 없음). 구조·소재 존재와 길이·서체 글리프(한글)·박스가 화면 안인지·박자 참조·id 중복을 모아 {ok, problems:[{path,message}]}로 돌려준다. ok면 frames·seconds·beats(박자 시각, 컷별 오차)·settings. 소재가 http 주소면 처음 한 번 내려받는다. document 또는 documentId.",
          "inputSchema": with(json!({"format": {"type": "string", "description": "document에 width·height·fps가 없을 때 채울 규격 이름: shorts-vertical|landscape|square"}}), json!([])), "annotations": {"readOnlyHint": true}},
-        {"name": "render_still", "description": "영상의 한 시각(at, 초)을 PNG 한 장으로 그리고 그 시각에 보이는 요소별 화면 위치·크기(elements: id=<장면id>/<요소id>, x·y·w·h)를 낸다. 결과 확인용. 이미지가 함께 온다.",
+        {"name": "render_still", "description": "영상의 한 시각(at, 초)을 PNG 한 장으로 그리고 그 시각에 보이는 요소별 화면 위치·크기(elements: id=<장면id>/<요소id>, x·y·w·h = 그 시각 실제 그려진 자리(모션·글자 폭 반영), box = 문서 원래 박스, drawn)를 낸다. 결과 확인용. 이미지가 함께 온다.",
          "inputSchema": with(json!({"at": {"type": "number", "description": "초"}}), json!(["at"])), "annotations": {"readOnlyHint": true}},
         {"name": "render_submit", "description": "렌더를 큐에 제출한다(검증을 통과해야 한다 — 문제는 오류 details). 응답의 id를 render_status로 조회한다. quality는 'preview'|'standard'(기본)|'high' 또는 {name, x264Preset, crf}. upload {bucket, objectKey}를 주면 끝난 MP4를 autocastify 파일 저장소에 올려 result.file{id, contentUrl, url}로 준다(버킷은 미리 있어야 한다). 문서의 meta(제목·설명·태그)는 렌더에 쓰이지 않는다.",
          "inputSchema": with(json!({
@@ -43,7 +43,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["QUEUED", "RENDERING", "COMPLETED", "FAILED", "CANCELLED"]}}}, "annotations": {"readOnlyHint": true}},
         {"name": "render_cancel", "description": "대기·진행 중인 작업만 취소한다. 끝난 작업의 결과는 지우지 않는다.",
          "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
-        {"name": "inspect_result", "description": "완료된 렌더의 MP4를 검사한다 — 코덱·해상도·fps·프레임 수·길이·소리 스트림, 요청한 프레임 수와 맞는지(frameCountMatches).",
+        {"name": "inspect_result", "description": "완료된 렌더의 MP4를 검사한다 — 코덱·해상도·fps·프레임 수·길이·소리 스트림, 요청한 프레임 수와 맞는지(frameCountMatches), 검은 프레임·멈춘 구간(anomalies: 구간 시각·장면·intended — 소재 클립 없는 장면의 정지·검정이면 intended=true, 아니면 suspicious로 센다).",
          "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}, "annotations": {"readOnlyHint": true}},
         {"name": "get_timeline", "description": "영상 문서의 타임라인 요약 — 줄(lanes: scenes·elements/n·effects·audio/n)별 요소 목록(id=<장면id>/<요소id>, 종류, 시작·끝 초, 글자, 박스, 모션)과 박자 시각. 요소 id는 문서를 고쳐도 바뀌지 않는다.",
          "inputSchema": with(json!({}), json!([])), "annotations": {"readOnlyHint": true}},

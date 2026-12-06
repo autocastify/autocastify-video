@@ -335,7 +335,11 @@ fn frames_timeline_settings_and_versions() {
     assert!(f0["elements"].as_array().unwrap().is_empty());
     let (_, f1) = api(&sv, "POST", "/frames", Some(&json!({"documentId": id, "at": 1.0})));
     let e = &f1["elements"][0];
-    assert_eq!((e["id"].as_str(), e["x"].as_f64(), e["w"].as_f64(), e["h"].as_f64()), (Some("s1/t"), Some(10.0), Some(300.0), Some(120.0)));
+    // box는 문서 원값, x·y·w·h는 실제 그려진 자리(가운데 정렬된 글자 폭이라 박스보다 좁고 안쪽에 있다)
+    assert_eq!(e["id"].as_str(), Some("s1/t"));
+    assert_eq!(e["box"], json!({"x": 10.0, "y": 200.0, "w": 300.0, "h": 120.0}));
+    assert_eq!(e["drawn"], json!(true));
+    assert!(e["x"].as_f64().unwrap() > 10.0 && e["w"].as_f64().unwrap() < 300.0 && e["x"].as_f64().unwrap() + e["w"].as_f64().unwrap() < 310.0, "{e}");
     let (s, png, h) = http(sv.rest, "GET", f1["url"].as_str().unwrap(), None, &[]);
     assert_eq!(s, 200);
     assert!(h.contains("image/png"));
@@ -426,4 +430,57 @@ fn mcp_tools_over_http() {
     // 박자 뽑기 도구는 소재 경로를 받는다.
     let b = call(11, "extract_beats", json!({"source": Path::new(&sv.dir).join("clip.mp4").to_string_lossy(), "duration": 4}));
     assert!(b["isError"].is_null(), "{b}");
+}
+
+#[test]
+fn inspection_reports_black_and_frozen_segments_and_tells_intent_apart() {
+    let (sp, _) = fake_storage();
+    let sv = start("anomaly", sp);
+    for (name, color) in [("black.mp4", "black"), ("blue.mp4", "0x3366cc")] {
+        let ok = Command::new("ffmpeg").args(["-y", "-v", "error", "-f", "lavfi", "-i", &format!("color=c={color}:s=320x568:r=30:d=2"), "-pix_fmt", "yuv420p"]).arg(sv.dir.join(name)).status().unwrap();
+        assert!(ok.success());
+    }
+    let clip_scene = |id: &str, src: &str| json!({"id": id, "seconds": 1.2, "background": {"clip": {"source": src, "in": 0}}});
+    let mut d = doc("x", 1.2);
+    d["audio"] = json!([]);
+    d["sources"]["black"] = json!({"kind": "video", "path": "black.mp4"});
+    d["sources"]["blue"] = json!({"kind": "video", "path": "blue.mp4"});
+    d["scenes"] = json!([
+        clip_scene("motion", "clip"),
+        {"id": "dark", "seconds": 1.2, "background": {"color": "#000000"}},
+        clip_scene("bluefrozen", "blue"),
+        clip_scene("blackclip", "black")
+    ]);
+    let (s, v) = api(&sv, "POST", "/renders", Some(&json!({"document": d, "quality": "preview"})));
+    assert_eq!(s, 202, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    assert_eq!(wait_done(&sv, &id)["status"], json!("COMPLETED"));
+    let (s, v) = api(&sv, "GET", &format!("/renders/{id}/inspection"), None);
+    assert_eq!(s, 200, "{v}");
+    let an = &v["anomalies"];
+    let find = |kind: &str, scene: &str| an[kind].as_array().unwrap().iter().find(|x| x["scene"] == scene).cloned();
+    // 검은 구간: 클립 없는 검은 장면은 의도, 검은 소재 클립 장면은 의심 — 시각이 장면 구간 안이다
+    let dark = find("black", "dark").unwrap_or_else(|| panic!("dark 장면의 검은 구간이 보고돼야 한다: {an}"));
+    assert_eq!(dark["intended"], json!(true), "{dark}");
+    assert!(dark["start"].as_f64().unwrap() >= 1.1 && dark["end"].as_f64().unwrap() <= 2.5, "{dark}");
+    let bc = find("black", "blackclip").unwrap_or_else(|| panic!("검은 소재 장면이 보고돼야 한다: {an}"));
+    assert_eq!(bc["intended"], json!(false), "{bc}");
+    assert!(bc["start"].as_f64().unwrap() >= 3.4, "{bc}");
+    // 멈춘 구간: 클립 없는 장면은 의도, 멈춘 소재 클립은 의심
+    assert_eq!(find("frozen", "dark").unwrap()["intended"], json!(true), "{an}");
+    let fz = find("frozen", "bluefrozen").unwrap_or_else(|| panic!("멈춘 소재 장면이 보고돼야 한다: {an}"));
+    assert_eq!(fz["intended"], json!(false), "{fz}");
+    assert!(fz["start"].as_f64().unwrap() >= 2.3 && fz["end"].as_f64().unwrap() <= 3.7, "{fz}");
+    assert!(an["suspicious"].as_u64().unwrap() >= 2, "{an}");
+    assert!(find("black", "motion").is_none() && find("frozen", "motion").is_none(), "움직이는 정상 장면은 보고하지 않는다: {an}");
+
+    // 정상 영상(움직이는 소재만)은 아무것도 보고하지 않는다.
+    let (s, v) = api(&sv, "POST", "/renders", Some(&json!({"document": doc("정상", 2.0), "quality": "preview"})));
+    assert_eq!(s, 202, "{v}");
+    let id2 = v["id"].as_str().unwrap().to_string();
+    assert_eq!(wait_done(&sv, &id2)["status"], json!("COMPLETED"));
+    let (_, v) = api(&sv, "GET", &format!("/renders/{id2}/inspection"), None);
+    assert_eq!(v["anomalies"]["black"], json!([]), "{v}");
+    assert_eq!(v["anomalies"]["frozen"], json!([]), "{v}");
+    assert_eq!(v["anomalies"]["suspicious"], json!(0), "{v}");
 }

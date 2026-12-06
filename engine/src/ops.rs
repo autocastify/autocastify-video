@@ -127,8 +127,9 @@ pub fn frame(ctx: &Ctx, a: &Value) -> ApiResult<(Value, String)> {
     out["ok"] = json!(true);
     out["width"] = json!(d.width);
     out["height"] = json!(d.height);
-    out["elements"] = timeline::elements_at(&d, at)["elements"].clone();
-    out["scene"] = timeline::elements_at(&d, at)["scene"].clone();
+    let els = timeline::elements_at(&d, &ctx.base, at);
+    out["elements"] = els["elements"].clone();
+    out["scene"] = els["scene"].clone();
     out["documentId"] = json!(inp.id);
     out["version"] = json!(inp.version);
     Ok((out, path))
@@ -191,6 +192,48 @@ pub fn inspect_render(ctx: &Ctx, id: &str) -> ApiResult<Value> {
     let got = v["streams"][0]["nb_read_frames"].as_str().and_then(|s| s.parse::<u64>().ok());
     v["expected"] = json!({"frames": expect, "fps": job["fps"]});
     v["frameCountMatches"] = json!(expect.is_some() && expect == got);
+    // 검은 프레임·멈춘 구간 — 장면 의도(소재 클립 없는 장면의 정지·검정, 검정을 거치는 dip)에 들면 intended, 아니면 의심
+    let dur = v["streams"][0]["duration"].as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    let fps = job["fps"].as_f64().unwrap_or(30.0);
+    let scenes = job["timeline"]["scenes"].as_array().cloned().unwrap_or_default();
+    let (black, frozen) = media::detect_anomalies(&path.to_string_lossy(), dur).map_err(|e| ApiError::bad("INSPECT_FAILED", format!("{e:#}")))?;
+    let scene_at = |t: f64| -> Option<(Value, f64)> {
+        let mut found = None;
+        for s in &scenes {
+            let st = s["startFrame"].as_f64().unwrap_or(0.0) / fps;
+            if st <= t + 1e-9 {
+                found = Some((s.clone(), st));
+            }
+        }
+        found
+    };
+    let classify = |kind: &str, (a, b): (f64, f64)| -> Value {
+        let mid = (a + b) / 2.0;
+        let (scene, intended, reason) = match scene_at(mid) {
+            None => (Value::Null, false, "장면 정보 없음".to_string()),
+            Some((s, st)) => {
+                let intent = &s["intent"];
+                let id = s["label"].clone();
+                let dip = intent["dipSeconds"].as_f64();
+                let in_dip = kind == "black" && dip.is_some_and(|d| a >= st - 0.1 && b <= st + d + 0.1);
+                if in_dip {
+                    (id, true, "검정을 거치는 dip 전환 구간".into())
+                } else if kind == "black" && intent["blackOk"] == true {
+                    (id, true, "소재 클립 없는 검은 배경 장면".into())
+                } else if kind == "frozen" && intent["still"] == true {
+                    (id, true, "소재 클립 없는 정지 장면".into())
+                } else {
+                    (id, false, "소재가 있는 장면에서 생겼다 — 소재가 검거나 멈춘 것일 수 있다".into())
+                }
+            }
+        };
+        json!({"start": (a * 1000.0).round() / 1000.0, "end": (b * 1000.0).round() / 1000.0, "seconds": ((b - a) * 1000.0).round() / 1000.0, "scene": scene, "intended": intended, "reason": reason})
+    };
+    let black_v: Vec<Value> = black.into_iter().map(|x| classify("black", x)).collect();
+    let frozen_v: Vec<Value> = frozen.into_iter().map(|x| classify("frozen", x)).collect();
+    let suspicious = black_v.iter().chain(frozen_v.iter()).filter(|x| x["intended"] == false).count();
+    v["anomalies"] = json!({"black": black_v, "frozen": frozen_v, "suspicious": suspicious,
+        "criteria": "검은 구간 ≥0.3초(화소 98%가 밝기 10% 이하), 멈춘 구간 ≥0.7초(프레임 변화 -60dB 이하). intended=소재 클립 없는 장면의 정지·검정, 검정 dip 전환"});
     Ok(v)
 }
 

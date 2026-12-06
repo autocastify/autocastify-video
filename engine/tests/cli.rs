@@ -292,3 +292,68 @@ fn on_beat_and_from_beat_together_wait_once() {
     let o = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&f).args(["-vf", "crop=300:100:10:200", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap();
     assert!(o.stdout.chunks(3).filter(|c| c[0] > 200).count() > 100);
 }
+
+#[test]
+fn element_positions_follow_motion_and_text_width() {
+    let d = workdir("pos");
+    let mut s = plain_scene("a", "#000000", Value::Null);
+    s["elements"] = json!([
+        {"id": "t", "kind": "text", "value": "움직이는 글", "box": {"x": 10, "y": 100, "w": 300, "h": 100},
+            "style": {"font": "display", "size": 40, "color": "#ffffff"}, "motion": {"preset": "slide-left", "duration": 1.0}},
+        {"id": "r", "kind": "shape", "shape": {"type": "rect", "fill": "#ffffff"}, "box": {"x": 40, "y": 300, "w": 200, "h": 100},
+            "motion": {"preset": "scale-in", "duration": 0.5}},
+        {"id": "late", "kind": "text", "value": "나중", "box": {"x": 10, "y": 450, "w": 300, "h": 80},
+            "style": {"font": "display", "size": 40, "color": "#ffffff"}, "motion": {"preset": "fade", "delay": 0.8, "duration": 0.2}}
+    ]);
+    let dc = doc(json!({}), json!([s]));
+    let p = write(&d, "pos.json", &dc);
+    let png = d.join("pos.png");
+    let (code, v, err) = run(&d, &["frame", &p, "--at", "0.1667", "-o", &png.to_string_lossy()]);
+    assert_eq!(code, 0, "{v} {err}");
+    let el = |id: &str| v["elements"].as_array().unwrap().iter().find(|e| e["element"] == id).cloned().unwrap();
+    let f = |e: &Value, k: &str| e[k].as_f64().unwrap();
+    // 글자: box는 원값 그대로, 그려진 자리는 오른쪽으로 밀려 있고 폭은 글자 폭(박스 폭 300보다 훨씬 좁다)
+    let t = el("t");
+    assert_eq!(t["box"]["x"], 10.0);
+    assert!(f(&t, "x") > 10.0 + 50.0, "slide-left 도중이라 오른쪽에 있다: {t}");
+    assert!(f(&t, "w") < 220.0 && f(&t, "w") > 100.0, "실제 글자 폭: {t}");
+    // 모양 확인: 글자 잉크 바운딩 박스(y 100~200 영역)가 보고된 사각형 안에 들어 있고 가장자리가 가깝다
+    let (rx0, rx1) = (f(&t, "x"), f(&t, "x") + f(&t, "w"));
+    // 이 프레임에서 위쪽(y<200)은 글자뿐이다: 위쪽 잉크만 잰다
+    let top = {
+        let o = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&png).args(["-vf", "crop=320:200:0:0", "-f", "rawvideo", "-pix_fmt", "gray", "-"]).output().unwrap();
+        let (mut a, mut b) = (usize::MAX, 0usize);
+        for (i, px) in o.stdout.iter().enumerate() {
+            if *px > 60 {
+                a = a.min(i % 320);
+                b = b.max(i % 320);
+            }
+        }
+        (a as f64, b as f64)
+    };
+    assert!(top.0 >= rx0 - 2.0 && top.1 <= rx1 + 2.0, "잉크 {top:?}가 보고된 자리 [{rx0},{rx1}] 안: {t}");
+    assert!(top.0 - rx0 < 14.0 && rx1 - top.1 < 14.0, "보고된 자리가 잉크에서 크게 벗어나지 않는다(글자 40px의 좌우 여백 안): 잉크 {top:?} 자리 [{rx0},{rx1}]");
+    // 도형: scale-in 도중 — 박스보다 작고 중심은 그대로, 그림의 흰 사각형과 같은 자리
+    let r = el("r");
+    assert!(f(&r, "w") < 200.0 && f(&r, "w") > 100.0, "{r}");
+    let rect_ink = {
+        let o = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&png).args(["-vf", "crop=320:150:0:280", "-f", "rawvideo", "-pix_fmt", "gray", "-"]).output().unwrap();
+        let (mut a, mut b, mut c, mut dd) = (usize::MAX, 0usize, usize::MAX, 0usize);
+        for (i, px) in o.stdout.iter().enumerate() {
+            if *px > 40 {
+                a = a.min(i % 320);
+                b = b.max(i % 320);
+                c = c.min(280 + i / 320);
+                dd = dd.max(280 + i / 320);
+            }
+        }
+        (a as f64, c as f64, (b - a + 1) as f64, (dd - c + 1) as f64)
+    };
+    for (got, want, name) in [(rect_ink.0, f(&r, "x"), "x"), (rect_ink.1, f(&r, "y"), "y"), (rect_ink.2, f(&r, "w"), "w"), (rect_ink.3, f(&r, "h"), "h")] {
+        assert!((got - want).abs() <= 2.0, "도형 {name}: 그림 {got} vs 보고 {want} ({r})");
+    }
+    // 아직 안 나온 글자는 drawn: false
+    let late = el("late");
+    assert_eq!(late["drawn"], false, "{late}");
+    assert!(v["elements"].as_array().unwrap().iter().all(|e| e["box"].is_object()));
+}

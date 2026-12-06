@@ -135,7 +135,7 @@ flowchart LR
 | 끝난 작업 `DELETE` | 결과 파일·레코드를 삭제(204) | 409 `RENDER_NOT_CANCELLABLE`(삭제 없음) | 삭제를 노출하지 않는 원칙 |
 | 취소 응답 | 204 본문 없음 | 200 + 작업(`status: CANCELLED`) | 새 상태를 바로 보이려고 |
 | 오류 본문 | Nest 기본 형식 / zod flatten | 공통 에러 페이로드 `{error:{code,message,timestamp,details?}}` | 지침 `error-payload.md` |
-| 자동검사 | `POST /renders/{id}/inspect`(SteamGameShowcase 전용 점검 항목) | `GET /renders/{id}/inspection`(코덱·해상도·fps·프레임 수 일치·소리 스트림) | 컴포지션별 점검 항목이 없다. 검은 프레임·정지 구간 탐지는 아직 없다(남은 일) |
+| 자동검사 | `POST /renders/{id}/inspect`(SteamGameShowcase 전용 점검 항목) | `GET /renders/{id}/inspection`(코덱·해상도·fps·프레임 수 일치·소리 스트림) | 컴포지션별 점검 항목이 없다. 검은 프레임·멈춘 구간 탐지는 `anomalies`로 한다(§11) |
 | 구간 재렌더(`parentRenderId`)·`edits` | 있음 | 없음 | 장면 문서를 통째로 고쳐 새 판으로 렌더한다 — 판 이력이 그 몫이다 |
 | 큐 | DB 큐 + 동시 렌더 | 프로세스 안 큐, 작업자 1(기본) | 로컬 단일 기계 |
 | `render_still` | 파일 경로(`outDir`)에 PNG | PNG 파일 + 이미지 동봉 + 그 시각의 요소 위치·크기 | 편집기 화면이 요소를 눌러 고른다 |
@@ -189,7 +189,9 @@ flowchart LR
 | 설정 조회 | `get_settings`·`GET /documents/:id/settings`·`video settings <doc>`: 해상도·fps·규격 이름·길이·장면·소리 트랙 수·`meta`·기본 화질 + 고를 수 있는 화질·규격 목록 |
 | 타임라인 | `get_timeline`: 줄 `scenes`·`elements/<n>`(장면 안 n번째 요소)·`effects`·`audio/<n>`별 항목(요소 id·종류·시작·끝 초·글자·박스·모션)과 박자 시각 |
 | 요소 주소 | `<장면 id>/<요소 id>` — 문서의 id에서 오므로 순서·시각·글자를 고쳐도 안 바뀐다. 장면 안 요소 id 중복은 검증이 거절한다 |
-| 시각별 요소 | 프레임 응답의 `elements[]`: 그 시각에 보이는 요소의 `x·y·w·h`(문서 해상도 픽셀, 요소의 `box` 그대로 — 모션 이동·글자 실제 폭은 반영하지 않는다) |
+| 시각별 요소 | 프레임 응답의 `elements[]`: 그 시각에 보이는 요소의 `x·y·w·h`(문서 해상도 픽셀) = **그 시각에 실제 그려진 자리**. 모션 프리셋의 이동·배율, 글자 요소의 실제 폭·높이(글리프 칸의 합 — 줄바꿈·정렬 반영, 줄 높이는 ascent+descent), 테두리 두께, `wipe-in`의 열린 폭을 반영한다. 렌더와 같은 계산(`render.rs`의 `text_layout`·`glyph_tf`·`box_motion` → `Renderer::element_rect`)을 쓰므로 두 벌이 아니다. 문서의 원래 박스는 `box: {x,y,w,h}`로 따로 남는다. 아직 아무것도 안 나온 요소(모션 시작 전)는 `drawn: false`이고 `x…h`는 `box`와 같다. 그림자·글로우의 번짐은 넣지 않는다 |
+| 결과 검사의 이상 구간 | `GET /renders/:id/inspection`·`inspect_result`의 `anomalies: {black[], frozen[], suspicious, criteria}`. 구간마다 `start·end·seconds`(초)·`scene`(구간 가운데가 든 장면 id)·`intended`·`reason`. 수단: ffmpeg `blackdetect`(0.3초 이상, 화소 98%가 밝기 10% 이하)·`freezedetect`(0.7초 이상, 프레임 변화 -60dB 이하), 화면을 1/4로 줄여 읽는다 |
+| 의도와 이상의 구분 | 렌더를 제출할 때 장면마다 의도 정보를 정해 작업 기록(`timeline.scenes[].intent`)에 남긴다: **소재 클립이 없는 장면**은 배경색·요소뿐이라 멈춰 있는 것이 설계(`still`)이고, 그중 배경이 검정(밝기 합 ≤ 78)이면 검은 것도 의도(`blackOk`)다. 검정을 거치는 `dip`(색 생략·검정)은 그 장면 앞 전환 시간 안의 검은 구간이 의도다. 이 셋에 들면 `intended: true`, 소재 클립이 있는 장면에서 생긴 검은·멈춘 구간은 `intended: false`(소재가 검거나 멈춘 것일 수 있다)로 `suspicious`에 센다. 한계: 소재 자체가 일부러 멈춘 장면(정지 컷)도 의심으로 나온다 — 의도를 문서에 적는 칸은 아직 없다. 이 기능 이전 작업은 `intent`가 없어 구간이 전부 의심으로 나온다. CLI `video inspect`는 문서가 없어 `anomalies`를 내지 않는다 |
 | 판 | 등록한 문서에 판(1판·2판…)을 쌓는다. 되돌리기는 앞 판 내용을 새 판으로 한 번 더 쌓는다(이력은 지워지지 않는다). `revert`의 기본 대상은 최신 바로 앞 판 — 연달아 부르면 두 판 사이를 오간다 |
 
 ## 12. 요소(도형·이미지)·전환·효과 확장 (3판)

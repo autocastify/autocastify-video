@@ -58,7 +58,7 @@ fn main() -> Result<()> {
             let out = arg(&args, "-o").context("-o <png>")?;
             let (d, base, _) = checked(p)?;
             let n = (at * d.fps as f64).round() as u32;
-            let els = timeline::elements_at(&d, at);
+            let els = timeline::elements_at(&d, &base, at);
             let r = render::Renderer::new(d, &base)?;
             r.frame_at(n)?.save_png(&out)?;
             println!("{}", serde_json::json!({"ok": true, "frame": n, "png": out, "scene": els["scene"], "elements": els["elements"]}));

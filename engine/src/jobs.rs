@@ -32,10 +32,21 @@ pub struct Job {
     pub source_step: Option<String>,
     pub total_frames: u32,
     pub fps: u32,
-    pub scene_starts: Vec<(u32, String)>,
+    /// (시작 프레임, 장면 id, 의도 정보 `{still, blackOk, dipSeconds}` — 결과 검사가 멈춘·검은 구간이 의도인지 가르는 데 쓴다)
+    pub scene_starts: Vec<(u32, String, Value)>,
     pub result: Option<Value>,
     ctl: Arc<Control>,
     work: Option<(VideoDoc, BeatReport)>,
+}
+
+/// 장면이 의도해서 멈춰 있거나 검은지 — 소재 클립이 없는 장면은 배경색·요소뿐이라 움직이지 않는 것이 설계다.
+/// `still`: 클립 없음. `blackOk`: 클립 없음 + 배경이 검정(기본). `dipSeconds`: 이 장면 앞 전환이 검정을 거치는 dip·fade면 그 길이(그 구간의 검은 프레임은 의도).
+fn scene_intent(doc: &VideoDoc, sc: &crate::doc::Scene) -> Value {
+    let bg = sc.background.as_ref();
+    let no_clip = bg.is_none_or(|b| b.clip.is_none());
+    let black = bg.and_then(|b| b.color.as_ref()).map_or(true, |c| doc.resolve_color(c).and_then(|x| crate::doc::parse_hex(&x)).is_some_and(|(r, g, b, _)| (r as u32 + g as u32 + b as u32) <= 3 * 26));
+    let dip = sc.transition.as_ref().filter(|t| t.kind == "dip" && t.color.as_ref().map_or(true, |c| doc.resolve_color(c).and_then(|x| crate::doc::parse_hex(&x)).is_some_and(|(r, g, b, _)| (r as u32 + g as u32 + b as u32) <= 3 * 26))).map(|t| t.seconds.unwrap_or(0.0));
+    serde_json::json!({"still": no_clip, "blackOk": no_clip && black, "dipSeconds": dip})
 }
 
 pub struct Jobs {
@@ -113,7 +124,7 @@ impl Jobs {
                 source_step: v["sourceStep"].as_str().map(String::from),
                 total_frames: v["frames"].as_u64().unwrap_or(0) as u32,
                 fps: v["fps"].as_u64().unwrap_or(30) as u32,
-                scene_starts: v["timeline"]["scenes"].as_array().map(|a| a.iter().map(|s| (s["startFrame"].as_u64().unwrap_or(0) as u32, s["label"].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default(),
+                scene_starts: v["timeline"]["scenes"].as_array().map(|a| a.iter().map(|s| (s["startFrame"].as_u64().unwrap_or(0) as u32, s["label"].as_str().unwrap_or("").to_string(), s["intent"].clone())).collect()).unwrap_or_default(),
                 result: v.get("result").filter(|r| !r.is_null()).cloned(),
                 ctl: Arc::new(Control::default()),
                 work: None,
@@ -139,7 +150,7 @@ impl Jobs {
             "documentId": j.document_id, "version": j.version, "quality": j.quality.to_json(),
             "sourceRunId": j.source_run_id, "sourceStep": j.source_step,
             "frames": j.total_frames, "fps": j.fps,
-            "timeline": {"fps": j.fps, "scenes": j.scene_starts.iter().map(|(f, l)| json!({"startFrame": f, "label": l})).collect::<Vec<_>>()},
+            "timeline": {"fps": j.fps, "scenes": j.scene_starts.iter().map(|(f, l, i)| json!({"startFrame": f, "label": l, "intent": i})).collect::<Vec<_>>()},
             "createdAt": j.created_at, "updatedAt": j.updated_at,
             "result": j.result,
         });
@@ -156,7 +167,7 @@ impl Jobs {
         let mut starts = vec![];
         let mut acc = 0u32;
         for sc in &s.doc.scenes {
-            starts.push((acc, sc.id.clone()));
+            starts.push((acc, sc.id.clone(), scene_intent(&s.doc, sc)));
             acc += s.doc.scene_frames(sc);
         }
         let now = now_iso();
