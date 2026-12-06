@@ -75,16 +75,59 @@ impl Drop for Decoder {
     }
 }
 
-/// libx264 인코더(rawvideo RGBA 파이프). 소리 없음 — 첫 판은 영상만.
-pub fn spawn_encoder(out: &str, w: u32, h: u32, fps: u32) -> Result<Child> {
-    Command::new("ffmpeg")
-        .args([
-            "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-", "-c:v", "libx264",
-            "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "16", "-movflags", "+faststart", out,
-        ])
-        .stdin(Stdio::piped())
-        .spawn()
-        .context("ffmpeg 인코드 실행 실패")
+/// 소재에 오디오 스트림이 있는가.
+pub fn has_audio(path: &str) -> bool {
+    Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path])
+        .output()
+        .map(|o| o.status.success() && !o.stdout.is_empty())
+        .unwrap_or(false)
+}
+
+/// 소리 트랙 하나(경로가 풀린 상태).
+pub struct AudioInput {
+    pub path: String,
+    pub from: f64,
+    pub to: f64,
+    pub at: f64,
+    pub volume: f64,
+    pub fade_in: f64,
+    pub fade_out: f64,
+}
+
+/// ffmpeg 오디오 필터 그래프: 트랙마다 자르기·음량·페이드·지연 → 섞기 → 영상 길이에 맞춰 자르기.
+pub fn audio_filter(tracks: &[AudioInput], total: f64) -> String {
+    let mut parts = Vec::new();
+    for (i, t) in tracks.iter().enumerate() {
+        let len = t.to - t.from;
+        let mut f = format!("[{}:a]atrim=start={}:end={},asetpts=PTS-STARTPTS,volume={}", i + 1, t.from, t.to, t.volume);
+        if t.fade_in > 0.0 {
+            f += &format!(",afade=t=in:st=0:d={}", t.fade_in);
+        }
+        if t.fade_out > 0.0 {
+            f += &format!(",afade=t=out:st={}:d={}", (len - t.fade_out).max(0.0), t.fade_out);
+        }
+        let ms = (t.at * 1000.0).round() as i64;
+        f += &format!(",aresample=48000,adelay={ms}|{ms}[a{i}]");
+        parts.push(f);
+    }
+    let ins: String = (0..tracks.len()).map(|i| format!("[a{i}]")).collect();
+    parts.push(format!("{ins}amix=inputs={}:normalize=0:duration=longest,apad=whole_dur={total},atrim=0:{total}[aout]", tracks.len()));
+    parts.join(";")
+}
+
+/// libx264 인코더(rawvideo RGBA 파이프) + 소리 트랙 섞기(aac). 트랙이 없으면 무음 영상.
+pub fn spawn_encoder(out: &str, w: u32, h: u32, fps: u32, audio: &[AudioInput], total: f64) -> Result<Child> {
+    let mut args: Vec<String> = ["-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"].iter().map(|s| s.to_string()).collect();
+    args.extend([format!("{w}x{h}"), "-r".into(), fps.to_string(), "-i".into(), "-".into()]);
+    for t in audio {
+        args.extend(["-i".into(), t.path.clone()]);
+    }
+    if !audio.is_empty() {
+        args.extend(["-filter_complex".into(), audio_filter(audio, total), "-map".into(), "0:v".into(), "-map".into(), "[aout]".into(), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
+    }
+    args.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "16", "-movflags", "+faststart", out].iter().map(|s| s.to_string()));
+    Command::new("ffmpeg").args(&args).stdin(Stdio::piped()).spawn().context("ffmpeg 인코드 실행 실패")
 }
 
 /// 결과 검사: 코덱·해상도·fps·프레임 수·길이.
@@ -95,7 +138,12 @@ pub fn inspect(path: &str) -> Result<serde_json::Value> {
     if !out.status.success() {
         bail!("ffprobe 실패: {}", String::from_utf8_lossy(&out.stderr));
     }
-    Ok(serde_json::from_slice(&out.stdout)?)
+    let mut v: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let a = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name,sample_rate,channels,duration", "-of", "json", path])
+        .output()?;
+    v["audio"] = serde_json::from_slice::<serde_json::Value>(&a.stdout).ok().and_then(|x| x.get("streams").cloned()).unwrap_or(serde_json::json!([]));
+    Ok(v)
 }
 
 /// 서체 파일을 읽는다. woff2면 ttf로 풀어 준다(Remotion 쪽과 같은 서체 파일을 그대로 쓰려고).

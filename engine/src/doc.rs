@@ -13,7 +13,39 @@ pub struct VideoDoc {
     pub theme: Theme,
     #[serde(default)]
     pub sources: HashMap<String, Source>,
+    #[serde(default)]
+    pub audio: Vec<AudioTrack>,
+    pub beats: Option<BeatsSpec>,
     pub scenes: Vec<Scene>,
+}
+
+/// 소리 트랙 — 소재(video의 원음 또는 audio 파일)의 한 구간을 타임라인 `at`초에 놓는다.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct AudioTrack {
+    pub source: String,
+    #[serde(rename = "in")]
+    pub in_: Option<f64>,
+    pub out: Option<f64>,
+    pub at: Option<f64>,
+    pub volume: Option<f64>,
+    #[serde(rename = "fadeIn")]
+    pub fade_in: Option<f64>,
+    #[serde(rename = "fadeOut")]
+    pub fade_out: Option<f64>,
+}
+
+/// 박자 — `track`번 소리 트랙에서 뽑은 박자 시각(타임라인 기준)에 컷·글자·효과를 맞춘다.
+/// `times`(타임라인 초)는 자동으로 못 뽑을 때(대사·효과음 구간)를 위해 직접 적는 길이다.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct BeatsSpec {
+    pub track: Option<usize>,
+    #[serde(rename = "minConfidence")]
+    pub min_confidence: Option<f64>,
+    /// "auto"(기본) | "grid" | "onset"
+    pub mode: Option<String>,
+    pub times: Option<Vec<f64>>,
 }
 
 #[derive(Deserialize, Debug, Clone, Default)]
@@ -36,7 +68,9 @@ pub struct Source {
 #[serde(deny_unknown_fields)]
 pub struct Scene {
     pub id: String,
-    pub seconds: f64,
+    pub seconds: Option<f64>,
+    #[serde(rename = "untilBeat")]
+    pub until_beat: Option<usize>,
     pub transition: Option<Transition>,
     pub background: Option<Background>,
     #[serde(default)]
@@ -71,6 +105,8 @@ pub struct Clip {
     pub fit: Option<String>,
     pub focus: Option<Focus>,
     pub zoom: Option<Zoom>,
+    /// true면 `in`을 장면이 시작하는 타임라인 시각에 더한다 — 컷이 박자로 밀려도 소재 원음과 어긋나지 않는다.
+    pub sync: Option<bool>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -98,7 +134,9 @@ pub struct Grade {
 pub struct Effect {
     pub kind: String,
     #[serde(rename = "atSeconds")]
-    pub at_seconds: f64,
+    pub at_seconds: Option<f64>,
+    #[serde(rename = "atBeat")]
+    pub at_beat: Option<usize>,
     pub frames: Option<u32>,
     pub amplitude: Option<f32>,
 }
@@ -159,6 +197,8 @@ pub struct Shadow {
 pub struct Motion {
     pub preset: String,
     pub delay: Option<f64>,
+    #[serde(rename = "onBeat")]
+    pub on_beat: Option<usize>,
     pub duration: Option<f64>,
     pub stagger: Option<String>,
 }
@@ -168,6 +208,8 @@ pub struct Motion {
 pub struct Visible {
     #[serde(rename = "fromSeconds")]
     pub from_seconds: Option<f64>,
+    #[serde(rename = "fromBeat")]
+    pub from_beat: Option<usize>,
     pub seconds: Option<f64>,
 }
 
@@ -178,7 +220,7 @@ impl VideoDoc {
 
     /// 장면 프레임 수(반올림 규칙: 장면마다 round(seconds*fps), 최소 1).
     pub fn scene_frames(&self, s: &Scene) -> u32 {
-        ((s.seconds * self.fps as f64).round() as u32).max(1)
+        ((s.seconds.unwrap_or(0.0) * self.fps as f64).round() as u32).max(1)
     }
 
     pub fn total_frames(&self) -> u32 {

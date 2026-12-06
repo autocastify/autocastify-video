@@ -197,7 +197,7 @@ impl Renderer {
         let mut flash = 0.0f32;
         let (mut sx, mut sy, mut shake_amp) = (0.0f32, 0.0f32, 0.0f32);
         for ef in &scene.effects {
-            let start = (ef.at_seconds * fps).round() as u32;
+            let start = (ef.at_seconds.unwrap_or(0.0) * fps).round() as u32;
             let len = ef.frames.unwrap_or(if ef.kind == "flash" { 6 } else { 4 });
             if n >= start && n < start + len {
                 let k = (n - start) as f32;
@@ -397,7 +397,15 @@ impl Renderer {
     /// 문서 → MP4. 진행은 stderr에 한 줄씩.
     pub fn render(&self, out: &str) -> Result<()> {
         let total = self.doc.total_frames();
-        let mut enc = media::spawn_encoder(out, self.doc.width, self.doc.height, self.doc.fps)?;
+        let mut tracks = Vec::new();
+        for a in &self.doc.audio {
+            let src = &self.doc.sources[&a.source];
+            let path = crate::media::resolve_source(&src.path, &self.base)?.to_string_lossy().to_string();
+            let from = a.in_.unwrap_or(0.0);
+            let to = a.out.unwrap_or(crate::media::probe_duration(&path)?);
+            tracks.push(media::AudioInput { path, from, to, at: a.at.unwrap_or(0.0), volume: a.volume.unwrap_or(1.0), fade_in: a.fade_in.unwrap_or(0.0), fade_out: a.fade_out.unwrap_or(0.0) });
+        }
+        let mut enc = media::spawn_encoder(out, self.doc.width, self.doc.height, self.doc.fps, &tracks, total as f64 / self.doc.fps as f64)?;
         let mut si_in = enc.stdin.take().unwrap();
         let mut prev: Option<Pixmap> = None;
         let mut done = 0u32;

@@ -51,12 +51,45 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
         };
         if !full.exists() {
             add(&mut p, format!("sources.{k}.path"), format!("소재 파일이 없다: {}", s.path));
-        } else if s.kind == "video" {
+        } else if s.kind == "video" || s.kind == "audio" {
             match media::probe_duration(&full.to_string_lossy()) {
                 Ok(d) => {
                     durations.insert(k.clone(), d);
                 }
                 Err(e) => add(&mut p, format!("sources.{k}"), format!("소재를 읽을 수 없다: {e}")),
+            }
+        }
+    }
+    for (ai, a) in doc.audio.iter().enumerate() {
+        let ap = format!("audio[{ai}]");
+        match doc.sources.get(&a.source) {
+            None => add(&mut p, format!("{ap}.source"), format!("sources에 없다: {}", a.source)),
+            Some(src) if src.kind != "video" && src.kind != "audio" => add(&mut p, format!("{ap}.source"), "소리 트랙은 video(원음)·audio 소재만 쓴다".into()),
+            Some(src) => {
+                if let Ok(full) = media::resolve_source(&src.path, base) {
+                    if full.exists() && !media::has_audio(&full.to_string_lossy()) {
+                        add(&mut p, format!("{ap}.source"), format!("소재에 오디오 스트림이 없다: {}", src.path));
+                    }
+                }
+                let from = a.in_.unwrap_or(0.0);
+                let to = a.out.unwrap_or_else(|| durations.get(&a.source).copied().unwrap_or(from + 1.0));
+                if from < 0.0 || to <= from {
+                    add(&mut p, format!("{ap}.in/out"), "0 ≤ in < out 이어야 한다".into());
+                }
+                if let Some(d) = durations.get(&a.source) {
+                    if to > *d + 0.05 {
+                        add(&mut p, format!("{ap}.out"), format!("소재 길이({d:.2}초)를 넘는다: {to}"));
+                    }
+                }
+                if a.at.unwrap_or(0.0) < 0.0 {
+                    add(&mut p, format!("{ap}.at"), "0 이상".into());
+                }
+                if !(0.0..=4.0).contains(&a.volume.unwrap_or(1.0)) {
+                    add(&mut p, format!("{ap}.volume"), "0~4".into());
+                }
+                if a.fade_in.unwrap_or(0.0) < 0.0 || a.fade_out.unwrap_or(0.0) < 0.0 || a.fade_in.unwrap_or(0.0) + a.fade_out.unwrap_or(0.0) > to - from + 1e-9 {
+                    add(&mut p, format!("{ap}.fadeIn/fadeOut"), "0 이상이고 합이 구간 길이를 넘지 않는다".into());
+                }
             }
         }
     }
@@ -66,14 +99,14 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
         if !ids.insert(s.id.clone()) {
             add(&mut p, format!("{sp}.id"), format!("장면 id가 겹친다: {}", s.id));
         }
-        if s.seconds <= 0.0 {
+        if s.seconds.unwrap_or(0.0) <= 0.0 {
             add(&mut p, format!("{sp}.seconds"), "0보다 커야 한다".into());
         }
         if let Some(t) = &s.transition {
             if !["cut", "fade", "flash"].contains(&t.kind.as_str()) {
                 add(&mut p, format!("{sp}.transition.kind"), format!("cut|fade|flash만 가능: {}", t.kind));
             }
-            if t.seconds.unwrap_or(0.0) > s.seconds {
+            if t.seconds.unwrap_or(0.0) > s.seconds.unwrap_or(0.0) {
                 add(&mut p, format!("{sp}.transition.seconds"), "장면 길이보다 길 수 없다".into());
             }
             if si == 0 && t.kind != "cut" {
@@ -92,7 +125,7 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
                     Some(src) if src.kind != "video" => add(&mut p, format!("{sp}.background.clip.source"), "v1 엔진은 video 소재만 클립으로 쓴다".into()),
                     Some(_) => {
                         let speed = c.speed.unwrap_or(1.0);
-                        let out = c.out.unwrap_or(c.in_ + s.seconds * speed);
+                        let out = c.out.unwrap_or(c.in_ + s.seconds.unwrap_or(0.0) * speed);
                         if out <= c.in_ {
                             add(&mut p, format!("{sp}.background.clip"), "out은 in보다 커야 한다".into());
                         }
@@ -151,7 +184,7 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
             if !["shake", "flash"].contains(&ef.kind.as_str()) {
                 add(&mut p, format!("{sp}.effects[{xi}].kind"), format!("shake|flash만 가능: {}", ef.kind));
             }
-            if ef.at_seconds > s.seconds {
+            if ef.at_seconds.unwrap_or(0.0) > s.seconds.unwrap_or(0.0) {
                 add(&mut p, format!("{sp}.effects[{xi}].atSeconds"), "장면 길이를 넘는다".into());
             }
         }
