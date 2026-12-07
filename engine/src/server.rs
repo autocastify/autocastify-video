@@ -102,15 +102,45 @@ fn read_req(r: &mut BufReader<TcpStream>) -> Result<Option<Req>, ApiError> {
     Ok(Some(Req { method, path: pct_decode(path), query, headers, body }))
 }
 
-/// DNS 리바인딩·CSRF 방어: Host는 루프백 이름만, Origin은 없어야 하며, 본문이 있는 요청은 application/json이어야 한다(브라우저 폼·단순 요청 차단).
-fn guard(req: &Req) -> Result<(), ApiError> {
+/// 브라우저가 부를 수 있는 출처 — `HIVE_APP_ORIGIN`(쉼표로 여럿)에서 읽는다. 없으면 비어 있고 Origin 요청은 (엔진 자신의 화면에서 온 같은 출처 말고는) 전부 거절한다.
+#[derive(Clone, Default, Debug)]
+pub struct Allow {
+    /// 정규화한 출처(`scheme://host[:port]`, 소문자, 끝 `/` 없음).
+    pub origins: Vec<String>,
+}
+
+impl Allow {
+    pub fn new(origins: Vec<String>) -> Allow {
+        Allow { origins: origins.into_iter().map(|o| o.trim().trim_end_matches('/').to_ascii_lowercase()).filter(|o| o.starts_with("http://") || o.starts_with("https://")).collect() }
+    }
+
+    pub fn from_env() -> Allow {
+        Allow::new(std::env::var("HIVE_APP_ORIGIN").unwrap_or_default().split(',').map(String::from).collect())
+    }
+
+    /// 허용 출처의 `host[:port]` — 대신 전달이 원래 Host를 그대로 넘길 때 Host 검사를 통과시킨다.
+    fn hosts(&self) -> impl Iterator<Item = &str> {
+        self.origins.iter().filter_map(|o| o.split_once("://").map(|(_, h)| h))
+    }
+}
+
+/// DNS 리바인딩·CSRF 방어: Host는 루프백 이름이거나 허용 출처의 호스트여야 한다. Origin은 없거나 — 허용 출처이거나, 엔진 자신의 화면에서 온 같은 출처(루프백 Host와 같은 주소)여야 한다.
+/// 같은 출처를 받는 까닭: 브라우저는 같은 출처 POST에도 Origin을 붙여서 엔진이 내는 편집기 화면이 말을 못 보낸다. 다른 사이트의 요청은 Origin이 달라 여전히 막힌다.
+/// 본문이 있는 요청은 application/json이어야 한다(브라우저 폼·단순 요청 차단).
+fn guard(req: &Req, allow: &Allow) -> Result<(), ApiError> {
     let host = req.header("host").unwrap_or("");
     let name = if let Some(rest) = host.strip_prefix('[') { rest.split(']').next().unwrap_or("") } else { host.split(':').next().unwrap_or("") };
-    if !matches!(name, "127.0.0.1" | "localhost" | "::1") {
+    let loopback = matches!(name, "127.0.0.1" | "localhost" | "::1");
+    let host_lc = host.to_ascii_lowercase();
+    if !loopback && !allow.hosts().any(|h| h == host_lc) {
         return Err(ApiError::new(403, "FORBIDDEN_HOST", "Host가 루프백 주소가 아니다"));
     }
-    if req.header("origin").is_some() {
-        return Err(ApiError::new(403, "FORBIDDEN_ORIGIN", "브라우저 출처(Origin) 요청은 받지 않는다"));
+    if let Some(origin) = req.header("origin") {
+        let o = origin.trim().trim_end_matches('/').to_ascii_lowercase();
+        let same_origin = loopback && o == format!("http://{host_lc}");
+        if !same_origin && !allow.origins.iter().any(|a| *a == o) {
+            return Err(ApiError::new(403, "FORBIDDEN_ORIGIN", "허용하지 않은 브라우저 출처(Origin)다"));
+        }
     }
     if !req.body.is_empty() && !req.header("content-type").unwrap_or("").to_ascii_lowercase().starts_with("application/json") {
         return Err(ApiError::new(415, "UNSUPPORTED_MEDIA_TYPE", "본문은 Content-Type: application/json이어야 한다"));
@@ -181,7 +211,62 @@ fn ok(v: ApiResult<Value>) -> ApiResult<Resp> {
     v.map(|v| Resp::Json(200, v))
 }
 
-fn route(ctx: &Ctx, req: &Req) -> ApiResult<Resp> {
+/// 편집기 화면(빌드 결과) 폴더 — `VIDEO_EDITOR_DIR` > 실행 파일 위치 기준 `editor/`(설치본) > `editor/dist/`(소스 트리).
+pub fn editor_dir() -> Option<std::path::PathBuf> {
+    if let Ok(d) = std::env::var("VIDEO_EDITOR_DIR") {
+        if !d.trim().is_empty() {
+            return Some(d.into());
+        }
+    }
+    for root in crate::media::exe_roots() {
+        // 소스 트리의 `editor/`는 빌드 전 진입 파일(`src/`가 있다)이라 화면으로 내지 않는다 — 빌드 결과 `editor/dist/`만 쓴다.
+        for sub in ["editor/dist", "editor"] {
+            let p = root.join(sub);
+            if p.join("index.html").is_file() && !p.join("src").exists() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn content_type_of(name: &str) -> &'static str {
+    match name.rsplit('.').next().unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "map" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// 정적 편집기 화면 — `/`는 index.html. 폴더 밖으로 나가는 경로(`..`·`\\`)는 거절한다.
+fn static_file(req: &Req) -> ApiResult<Resp> {
+    let Some(dir) = editor_dir() else {
+        return Err(ApiError::not_found("EDITOR_NOT_BUILT", "편집기 화면이 없다 — editor/ 에서 pnpm build 하거나 VIDEO_EDITOR_DIR을 준다"));
+    };
+    let rel = req.path.trim_start_matches('/');
+    let rel = if rel.is_empty() { "index.html" } else { rel };
+    if rel.split('/').any(|seg| seg.is_empty() || seg == ".." || seg == "." || seg.contains('\\') || seg.starts_with('.')) {
+        return Err(ApiError::not_found("NOT_FOUND", "없는 파일"));
+    }
+    let path = dir.join(rel);
+    if !path.is_file() {
+        return Err(ApiError::not_found("NOT_FOUND", format!("없는 경로: {}", req.path)));
+    }
+    let name = rel.rsplit('/').next().unwrap_or(rel).to_string();
+    Ok(Resp::File { path, content_type: content_type_of(&name), inline_name: name })
+}
+
+fn route(ctx: &Arc<Ctx>, req: &Req) -> ApiResult<Resp> {
+    if req.path.strip_prefix(API).is_none() {
+        return if matches!(req.method.as_str(), "GET" | "HEAD") { static_file(req) } else { Err(ApiError::not_found("NOT_FOUND", format!("없는 경로: {} {}", req.method, req.path))) };
+    }
     let Some(rest) = req.path.strip_prefix(API) else { return Err(ApiError::not_found("NOT_FOUND", format!("없는 경로: {}", req.path))) };
     let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
     let m = req.method.as_str();
@@ -219,6 +304,14 @@ fn route(ctx: &Ctx, req: &Req) -> ApiResult<Resp> {
             Ok(Resp::File { path, content_type: "video/mp4", inline_name: format!("{id}.mp4") })
         }
         ("GET", ["renders", id, "inspection"]) => ok(ops::inspect_render(ctx, id)),
+        // 편집기 채팅 — 말 보내기(202)·말 목록·줄기 목록. 영상 엔진 자신이 대화를 저장하고 모델을 부른다.
+        ("GET", ["editor", "engine"]) => Ok(Resp::Json(200, json!({"up": true, "model": ctx.editor.cfg().describe()}))),
+        ("GET", ["editor", "threads"]) => ok(ctx.editor.threads()),
+        ("GET", ["editor", "threads", t, "messages"]) => ok(ctx.editor.list(t, req.q("after").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0))),
+        ("POST", ["editor", "threads", t, "messages"]) => {
+            let r = crate::editor::SendReq::from_body(&req.json()?)?;
+            crate::editor::send(ctx, t, r).map(|v| Resp::Json(202, v))
+        }
         // 문서 등록·판
         ("POST", ["documents"]) => ops::document_create(ctx, &req.json()?).map(|v| Resp::Json(201, v)),
         ("GET", ["documents"]) => ok(ops::document_list(ctx)),
@@ -240,12 +333,12 @@ fn route(ctx: &Ctx, req: &Req) -> ApiResult<Resp> {
             b["documentId"] = json!(id);
             ops::compare(ctx, &b).map(|(v, _)| Resp::Json(200, v))
         }
-        (_, ["health"] | ["describe"] | ["authoring-guide"] | ["formats"] | ["renders"] | ["renders", _] | ["documents"] | ["documents", _]) => Err(ApiError::new(405, "METHOD_NOT_ALLOWED", format!("{m}는 이 경로에서 쓸 수 없다"))),
+        (_, ["health"] | ["describe"] | ["authoring-guide"] | ["formats"] | ["renders"] | ["renders", _] | ["documents"] | ["documents", _] | ["editor", "engine"] | ["editor", "threads"] | ["editor", "threads", _, "messages"]) => Err(ApiError::new(405, "METHOD_NOT_ALLOWED", format!("{m}는 이 경로에서 쓸 수 없다"))),
         _ => Err(ApiError::not_found("NOT_FOUND", format!("없는 경로: {m} {}", req.path))),
     }
 }
 
-fn handle_rest(ctx: &Ctx, stream: TcpStream) {
+fn handle_rest(ctx: &Arc<Ctx>, allow: &Allow, stream: TcpStream) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     let mut w = match stream.try_clone() {
         Ok(w) => w,
@@ -260,7 +353,7 @@ fn handle_rest(ctx: &Ctx, stream: TcpStream) {
             return;
         }
     };
-    if let Err(e) = guard(&req) {
+    if let Err(e) = guard(&req, allow) {
         let _ = write_json(&mut w, e.status, &e.body());
         return;
     }
@@ -286,7 +379,7 @@ fn handle_mcp(ctx: &Ctx, stream: TcpStream) {
             return;
         }
     };
-    if let Err(e) = guard(&req) {
+    if let Err(e) = guard(&req, &Allow::default()) {
         let _ = write_json(&mut w, e.status, &e.body());
         return;
     }
@@ -332,9 +425,15 @@ pub fn serve(ctx: Arc<Ctx>, rest_port: u16, mcp_port: Option<u16>) -> anyhow::Re
             }
         });
     }
+    let allow = Allow::from_env();
+    match editor_dir() {
+        Some(d) => eprintln!("편집기 http://127.0.0.1:{}/ ({})", rest.local_addr()?.port(), d.display()),
+        None => eprintln!("편집기 화면이 없다 — editor/ 에서 pnpm build 하거나 VIDEO_EDITOR_DIR을 준다(API는 그대로 쓴다)"),
+    }
+    eprintln!("편집기 모델: {}{}", ctx.editor.cfg().describe(), if allow.origins.is_empty() { String::new() } else { format!(" · 허용 출처 {}곳", allow.origins.len()) });
     for s in rest.incoming().flatten() {
-        let c = ctx.clone();
-        std::thread::spawn(move || handle_rest(&c, s));
+        let (c, a) = (ctx.clone(), allow.clone());
+        std::thread::spawn(move || handle_rest(&c, &a, s));
     }
     Ok(())
 }

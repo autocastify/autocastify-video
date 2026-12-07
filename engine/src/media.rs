@@ -147,6 +147,63 @@ pub fn inspect(path: &str) -> Result<serde_json::Value> {
 }
 
 /// 서체 파일을 읽는다. woff2면 ttf로 풀어 준다(Remotion 쪽과 같은 서체 파일을 그대로 쓰려고).
+
+use std::sync::OnceLock;
+
+static CACHE_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// 서버가 뜰 때 캐시 폴더를 데이터 폴더 아래로 고정한다(한 번만).
+pub fn set_cache_dir(dir: std::path::PathBuf) {
+    let _ = CACHE_DIR.set(dir);
+}
+
+/// 내려받은 소재·풀어 둔 이미지를 두는 캐시 폴더 — `VIDEO_CACHE_DIR` > 서버가 정한 `<데이터>/cache` > `VIDEO_DATA_DIR/cache` > `$HOME/.cache/video-engine`(CLI 단독 실행의 옛 자리).
+pub fn cache_dir() -> std::path::PathBuf {
+    if let Ok(d) = std::env::var("VIDEO_CACHE_DIR") {
+        if !d.is_empty() {
+            return d.into();
+        }
+    }
+    if let Some(d) = CACHE_DIR.get() {
+        return d.clone();
+    }
+    if let Ok(d) = std::env::var("VIDEO_DATA_DIR") {
+        if !d.is_empty() {
+            return std::path::PathBuf::from(d).join("cache");
+        }
+    }
+    std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".cache/video-engine")
+}
+
+/// 실행 파일 위치에서 올라가며 찾을 후보 폴더 — 설치본(`<exe>/assets`)과 소스 트리(`engine/target/release/video` → 저장소 루트) 둘 다 맞는다.
+pub fn exe_roots() -> Vec<std::path::PathBuf> {
+    let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return vec![] };
+    let mut v = vec![];
+    let mut cur = Some(dir.as_path());
+    for _ in 0..10 {
+        let Some(c) = cur else { break };
+        v.push(c.to_path_buf());
+        cur = c.parent();
+    }
+    v
+}
+
+/// 소재·글꼴의 상대 경로를 실제 파일로 푼다 — 기준 폴더에 있으면 그것, 없으면 실행 파일 위치 기준(`assets/fonts/…` 같은 기본 자산)에서 찾는다.
+/// 절대 경로·http 주소·못 찾은 경우는 기준 폴더 기준 그대로 돌려준다(없다는 오류는 부르는 쪽이 낸다).
+pub fn locate(base: &std::path::Path, rel: &str) -> std::path::PathBuf {
+    let direct = base.join(rel);
+    if direct.exists() || std::path::Path::new(rel).is_absolute() {
+        return direct;
+    }
+    for root in exe_roots() {
+        let p = root.join(rel);
+        if p.exists() {
+            return p;
+        }
+    }
+    direct
+}
+
 pub fn read_font(path: &std::path::Path) -> Result<Vec<u8>> {
     let b = std::fs::read(path)?;
     if woff2_patched::decode::is_woff2(&b) {
@@ -156,15 +213,15 @@ pub fn read_font(path: &std::path::Path) -> Result<Vec<u8>> {
     Ok(b)
 }
 
-/// 소재 경로를 실제 파일로 바꾼다. http(s) 주소면 `~/.cache/video-engine/`에 한 번 받아 두고(ffmpeg 스트림 복사) 그 파일을 쓴다.
+/// 소재 경로를 실제 파일로 바꾼다. http(s) 주소면 캐시 폴더(`cache_dir`)에 한 번 받아 두고(ffmpeg 스트림 복사) 그 파일을 쓴다.
 pub fn resolve_source(path: &str, base: &std::path::Path) -> Result<std::path::PathBuf> {
     if !(path.starts_with("http://") || path.starts_with("https://")) {
-        return Ok(base.join(path));
+        return Ok(locate(base, path));
     }
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut h);
-    let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".cache/video-engine");
+    let dir = cache_dir();
     std::fs::create_dir_all(&dir)?;
     let file = dir.join(format!("{:016x}.mp4", h.finish()));
     if !file.exists() {
@@ -182,17 +239,17 @@ pub fn resolve_source(path: &str, base: &std::path::Path) -> Result<std::path::P
     Ok(file)
 }
 
-/// 이미지 소재를 PNG 파일로 돌려준다 — 로컬 PNG는 그대로, 그 밖(jpg·webp·원격 주소)은 ffmpeg가 한 장을 풀어 `~/.cache/video-engine/`에 PNG로 둔다.
+/// 이미지 소재를 PNG 파일로 돌려준다 — 로컬 PNG는 그대로, 그 밖(jpg·webp·원격 주소)은 ffmpeg가 한 장을 풀어 캐시 폴더(`cache_dir`)에 PNG로 둔다.
 pub fn resolve_image(path: &str, base: &std::path::Path) -> Result<std::path::PathBuf> {
     let remote = path.starts_with("http://") || path.starts_with("https://");
     if !remote && path.to_ascii_lowercase().ends_with(".png") {
-        return Ok(base.join(path));
+        return Ok(locate(base, path));
     }
     use std::hash::{Hash, Hasher};
-    let mut input = if remote { path.to_string() } else { base.join(path).to_string_lossy().to_string() };
+    let mut input = if remote { path.to_string() } else { locate(base, path).to_string_lossy().to_string() };
     let mut h = std::collections::hash_map::DefaultHasher::new();
     input.hash(&mut h);
-    let dir = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".cache/video-engine");
+    let dir = cache_dir();
     std::fs::create_dir_all(&dir)?;
     let file = dir.join(format!("{:016x}.png", h.finish()));
     if !file.exists() {
@@ -253,4 +310,26 @@ pub fn detect_anomalies(path: &str, duration: f64) -> Result<(Vec<(f64, f64)>, V
         frozen.push((a, duration)); // 끝까지 멈춘 채 끝난 영상은 freeze_end가 안 찍힌다
     }
     Ok((black, frozen))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 캐시_폴더는_환경이_정한_곳을_따른다() {
+        std::env::set_var("VIDEO_CACHE_DIR", "/tmp/video-cache-test");
+        assert_eq!(cache_dir(), std::path::PathBuf::from("/tmp/video-cache-test"));
+        std::env::remove_var("VIDEO_CACHE_DIR");
+    }
+
+    #[test]
+    fn 기준_폴더에_없으면_실행_파일_위치에서_기본_글꼴을_찾는다() {
+        let base = std::path::Path::new("/nonexistent-base");
+        let p = locate(base, "assets/fonts/NotoSansKR-ksx1001.woff2");
+        assert!(p.is_file(), "{}", p.display());
+        // 없는 파일·절대 경로는 기준 폴더 기준 그대로.
+        assert_eq!(locate(base, "nope/x.png"), base.join("nope/x.png"));
+        assert_eq!(locate(base, "/abs/x.png"), std::path::PathBuf::from("/abs/x.png"));
+    }
 }

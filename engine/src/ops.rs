@@ -23,13 +23,16 @@ pub struct Ctx {
     pub storage: String,
     pub store: Store,
     pub jobs: Arc<Jobs>,
+    /// 편집기 채팅(대화 저장·모델 호출).
+    pub editor: crate::editor::Editor,
 }
 
 impl Ctx {
     pub fn new(base: PathBuf, data: PathBuf, integration: String, storage: String, workers: usize) -> Ctx {
         let _ = std::fs::create_dir_all(data.join("frames"));
+        crate::media::set_cache_dir(data.join("cache"));
         let jobs = Jobs::start(&data, base.clone(), storage.clone(), workers);
-        Ctx { store: Store::new(&data), base, data, integration, storage, jobs }
+        Ctx { store: Store::new(&data), editor: crate::editor::Editor::new(&data), base, data, integration, storage, jobs }
     }
 }
 

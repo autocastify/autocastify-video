@@ -347,7 +347,7 @@ impl Renderer {
             }
         }
         for (k, f) in &doc.theme.font {
-            let bytes = crate::media::read_font(&base.join(f)).with_context(|| format!("서체 {f}"))?;
+            let bytes = crate::media::read_font(&crate::media::locate(base, f)).with_context(|| format!("서체 {f}"))?;
             for (_, w) in used.iter().filter(|(uk, _)| uk == k) {
                 let mut font = FontVec::try_from_vec(bytes.clone()).context("서체 해석")?;
                 // 가변 서체(wght 축)면 굵기를 맞춘다. 고정 굵기 서체면 무시된다.

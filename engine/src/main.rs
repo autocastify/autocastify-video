@@ -1,6 +1,9 @@
 //! video CLI — validate · frame · render · inspect · beats · scout · timeline · settings · formats · serve · mcp. 출력은 JSON 한 덩어리(AI가 읽는다).
 mod beat;
 mod doc;
+mod editor;
+mod editor_frames;
+mod editor_model;
 mod httpc;
 mod jobs;
 mod mcp;
@@ -137,7 +140,11 @@ fn main() -> Result<()> {
             if cmd == "mcp" {
                 return mcp::stdio(&ctx);
             }
-            let port: u16 = arg(&args, "--port").map(|v| v.parse()).transpose()?.unwrap_or(3500);
+            // 포트: --port > HIVE_APP_PORT(하이브가 정해 준다) > 3500.
+            let port: u16 = match arg(&args, "--port") {
+                Some(v) => v.parse()?,
+                None => std::env::var("HIVE_APP_PORT").ok().filter(|v| !v.trim().is_empty()).map(|v| v.trim().parse()).transpose().context("HIVE_APP_PORT는 포트 번호여야 한다")?.unwrap_or(3500),
+            };
             let mcp_port: Option<u16> = if args.iter().any(|a| a == "--no-mcp") { None } else { Some(arg(&args, "--mcp-port").map(|v| v.parse()).transpose()?.unwrap_or(3510)) };
             server::serve(ctx, port, mcp_port)?;
         }

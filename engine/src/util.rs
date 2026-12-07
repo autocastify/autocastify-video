@@ -81,3 +81,5 @@ impl std::fmt::Display for ApiError {
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
+
+impl std::error::Error for ApiError {}

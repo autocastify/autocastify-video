@@ -15,6 +15,10 @@ cd engine && cargo build --release      # engine/target/release/video
 cargo test --release                    # 단위 + CLI 통합 + HTTP·MCP 통합(ffmpeg·ffprobe 필요)
 ```
 
+## 편집기 화면
+
+`video serve`가 편집기 화면도 낸다(`http://127.0.0.1:3500/`). 화면 빌드는 `scripts/build-editor.sh`, 모델 호출 상대·환경 값은 `docs/editor.md`.
+
 ## 명령줄
 
 ```bash

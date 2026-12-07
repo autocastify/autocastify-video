@@ -1,0 +1,40 @@
+/* 편집기 자체 테마 — 콘솔·하이브의 CSS 변수에 기대지 않는다. 밝은 바탕이 기본이고 시스템이 어두우면 어둡게 바뀐다. */
+:root {
+  color-scheme: light dark;
+  --card: #ffffff;
+  --sunk: #f3f4f7;
+  --soft: #e8edfb;
+  --border: #d9dce3;
+  --primary: #2f5bea;
+  --primary-foreground: #ffffff;
+  --muted-foreground: #646b7a;
+  --st-ok: #1a8a4a;
+  --st-run: #2f5bea;
+  --st-wait: #b7791f;
+  --st-fail: #c53030;
+  --r-sm: 6px;
+  --r-lg: 12px;
+  --fg: #1c2030;
+  --page: #eceef3;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --card: #1c2030;
+    --sunk: #161a27;
+    --soft: #27304d;
+    --border: #343a52;
+    --primary: #6d8cff;
+    --primary-foreground: #0d1020;
+    --muted-foreground: #9aa3b8;
+    --st-ok: #46c27a;
+    --st-run: #6d8cff;
+    --st-wait: #e0a94a;
+    --st-fail: #ff7a7a;
+    --fg: #e6e9f2;
+    --page: #10131d;
+  }
+}
+html, body, #root { margin: 0; min-height: 100%; }
+body { background: var(--page); color: var(--fg); font: 14px/1.5 system-ui, -apple-system, 'Segoe UI', 'Noto Sans KR', sans-serif; }
+.app { max-width: 1280px; margin: 0 auto; padding: 16px; }
+.app h1 { font-size: 18px; margin: 0 0 12px; }

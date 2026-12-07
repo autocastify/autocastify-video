@@ -40,7 +40,7 @@ pub fn validate(doc: &VideoDoc, base: &Path) -> Vec<Problem> {
     // 서체 로드 + 글리프 검사
     let mut fonts: std::collections::HashMap<String, Vec<u8>> = Default::default();
     for (k, f) in &doc.theme.font {
-        match media::read_font(&base.join(f)) {
+        match media::read_font(&media::locate(base, f)) {
             Ok(b) if FontRef::try_from_slice(&b).is_ok() => {
                 fonts.insert(k.clone(), b);
             }
