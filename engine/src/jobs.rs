@@ -300,6 +300,12 @@ impl Jobs {
             });
             if cancelled {
                 let _ = std::fs::remove_file(self.mp4_path(&id));
+            } else if let Ok(j) = self.get(&id) {
+                // 하이브 앱으로 떠 있을 때만 끝·실패를 알린다(HIVE_APP_API 없으면 아무 일도 없다).
+                match j["status"].as_str() {
+                    Some("COMPLETED") => crate::hiveapp::notify("렌더 완료", &format!("작업 {id} 렌더가 끝났다"), "info"),
+                    _ => crate::hiveapp::notify("렌더 실패", &format!("작업 {id}: {}", j["error"].as_str().unwrap_or("알 수 없는 오류")), "error"),
+                }
             }
         }
     }

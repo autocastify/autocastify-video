@@ -15,6 +15,17 @@ cd engine && cargo build --release      # engine/target/release/video
 cargo test --release                    # 단위 + CLI 통합 + HTTP·MCP 통합(ffmpeg·ffprobe 필요)
 ```
 
+## 하이브 앱으로 설치
+
+설명 파일은 `hive-app.json`(run: `video app`). 클론한 폴더에서 설치본을 만들고 설치한다 — 필요 도구: cargo·node(pnpm)·ffmpeg(ffprobe 포함).
+
+```bash
+scripts/build-app.sh                 # 엔진 release + 편집기 화면 빌드
+hivectl app install "$(pwd)"         # 로컬 폴더 설치
+```
+
+`video app`은 한 프로세스로 stdio MCP(하이브가 쥔다, stdout은 MCP만·로그는 stderr)와 REST·편집기 화면(`HIVE_APP_PORT`, 없으면 3500)을 띄운다. 데이터·캐시는 `HIVE_APP_DATA/video-engine` 아래에만 쓴다. `HIVE_APP_API`가 있으면 렌더 완료·실패를 `POST /v1/notify`로 알린다(없으면 아무 일도 없다). 쓰기 동작은 `actions_write`에 적었다.
+
 ## 편집기 화면
 
 `video serve`가 편집기 화면도 낸다(`http://127.0.0.1:3500/`). 화면 빌드는 `scripts/build-editor.sh`, 모델 호출 상대·환경 값은 `docs/editor.md`.

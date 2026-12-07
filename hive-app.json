@@ -1,0 +1,16 @@
+{
+  "id": "autocastify-video",
+  "name": "autocastify 영상 엔진",
+  "contract": 1,
+  "run": ["engine/target/release/video", "app", "--base", "."],
+  "permissions": ["notify"],
+  "actions_write": [
+    "render_submit",
+    "render_cancel",
+    "create_document",
+    "add_version",
+    "revert_version",
+    "fetch_clip",
+    "find_game_assets"
+  ]
+}

@@ -411,7 +411,8 @@ fn handle_mcp(ctx: &Ctx, stream: TcpStream) {
 }
 
 /// REST(`rest_port`)와 MCP(`mcp_port`, None이면 안 연다)를 열고 돌려주지 않는다. 포트 0은 운영체제가 고른다(시작할 때 찍는 주소로 안다).
-pub fn serve(ctx: Arc<Ctx>, rest_port: u16, mcp_port: Option<u16>) -> anyhow::Result<()> {
+/// REST(와 선택적으로 HTTP MCP)를 백그라운드 스레드로 띄우고 돌아온다 — 하이브 앱은 주 스레드를 stdio MCP에 쓴다.
+pub fn serve_background(ctx: Arc<Ctx>, rest_port: u16, mcp_port: Option<u16>) -> anyhow::Result<()> {
     let rest = TcpListener::bind(("127.0.0.1", rest_port))?;
     eprintln!("REST http://127.0.0.1:{}{}", rest.local_addr()?.port(), API);
     if let Some(mcp_port) = mcp_port {
@@ -431,9 +432,19 @@ pub fn serve(ctx: Arc<Ctx>, rest_port: u16, mcp_port: Option<u16>) -> anyhow::Re
         None => eprintln!("편집기 화면이 없다 — editor/ 에서 pnpm build 하거나 VIDEO_EDITOR_DIR을 준다(API는 그대로 쓴다)"),
     }
     eprintln!("편집기 모델: {}{}", ctx.editor.cfg().describe(), if allow.origins.is_empty() { String::new() } else { format!(" · 허용 출처 {}곳", allow.origins.len()) });
-    for s in rest.incoming().flatten() {
-        let (c, a) = (ctx.clone(), allow.clone());
-        std::thread::spawn(move || handle_rest(&c, &a, s));
-    }
+    std::thread::spawn(move || {
+        for s in rest.incoming().flatten() {
+            let (c, a) = (ctx.clone(), allow.clone());
+            std::thread::spawn(move || handle_rest(&c, &a, s));
+        }
+    });
     Ok(())
+}
+
+/// REST(와 선택적으로 HTTP MCP)를 띄우고 프로세스가 끝날 때까지 돌아오지 않는다.
+pub fn serve(ctx: Arc<Ctx>, rest_port: u16, mcp_port: Option<u16>) -> anyhow::Result<()> {
+    serve_background(ctx, rest_port, mcp_port)?;
+    loop {
+        std::thread::park();
+    }
 }
