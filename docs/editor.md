@@ -1,6 +1,6 @@
 # 편집기 — 엔진이 화면·채팅까지 스스로 낸다
 
-작성: 2026-12-07 · 할일 #615fad78([편집기 공통화 1]). 오토캐스티파이 콘솔과 하이브 앱이 같은 화면을 띄운다 — 이 저장소가 정본이다.
+작성: 2026-12-07. 쓰는 쪽(콘솔·앱 호스트)이 같은 화면을 띄울 수 있다 — 이 저장소가 정본이다.
 
 `video serve` 하나로 편집기가 돈다. 오토캐스티파이 앱(연동 API·AI 앱)이 없어도 된다.
 
@@ -57,9 +57,10 @@ flowchart LR
 
 | 이름 | 기본 | 뜻 |
 |---|---|---|
-| `--port` / `HIVE_APP_PORT` | 3500 | REST 포트. `--port`가 먼저, 다음 `HIVE_APP_PORT`(하이브가 정한다) |
-| `HIVE_APP_ORIGIN` | (없음) | 브라우저가 부를 수 있는 출처(쉼표로 여럿, 예 `https://hive.example.com`). 없으면 Origin 요청은 전부 403 — 단 아래 같은 출처 예외. 이 출처의 호스트로 온 `Host`도 받는다 |
+| `--port` / `VIDEO_PORT` | 3500 | REST 포트. `--port`가 먼저, 다음 `VIDEO_PORT` |
+| `VIDEO_ALLOWED_ORIGINS` | (없음) | 브라우저가 부를 수 있는 출처(쉼표로 여럿, 예 `https://proxy.example.com`). 없으면 Origin 요청은 전부 403 — 단 아래 같은 출처 예외. 이 출처의 호스트로 온 `Host`도 받는다 |
 | `VIDEO_DATA_DIR` / `--data` | `~/.local/share/video-engine` | 문서·렌더·프레임·대화·**캐시**(`<데이터>/cache`)의 자리 |
+| `VIDEO_NOTIFY_URL` / `VIDEO_NOTIFY_TOKEN` | (없음) | 주면 렌더 완료·실패 때 그 주소로 `POST {title, body, level}`(JSON, 토큰이 있으면 Bearer)을 보낸다 |
 | `VIDEO_CACHE_DIR` | `<데이터>/cache` | 캐시만 따로 둘 때 |
 | `VIDEO_EDITOR_DIR` | 자동 | 편집기 화면 폴더. 없으면 실행 파일 위치에서 `editor/dist/` → `editor/`(`src/` 없는 것)를 찾는다 |
 | `VIDEO_EDITOR_MODEL_PROVIDER` | 위 표 | `autocast` \| `anthropic` |
@@ -84,5 +85,5 @@ ANTHROPIC_API_KEY=… engine/target/release/video serve --no-mcp   # http://127.
 
 ## 검증 (2026-12-07)
 
-- 화면 테스트 `editor/` `pnpm test` — 22개(대신 전달 `/apps/video/` 아래 요청 경로 포함). 엔진 `cargo test --release` — 정적 서빙·허용 출처·`HIVE_APP_PORT`·채팅 반복(가짜 모델)·글꼴 위치 포함.
+- 화면 테스트 `editor/` `pnpm test` — 22개(대신 전달 `/apps/video/` 아래 요청 경로 포함). 엔진 `cargo test --release` — 정적 서빙·허용 출처·`VIDEO_PORT`·채팅 반복(가짜 모델)·글꼴 위치 포함.
 - 브라우저 실측 1회(`docs/assets/editor-standalone-check.png`): 오토캐스티파이 앱 없이 `video serve`만 띄우고 모델은 **가짜 Messages 서버**(`ANTHROPIC_BASE_URL`)로 두어, 말 한 줄 → 1판 생성 → 미리보기 MP4 로드(2.5초, 540x960, 탐색 가능)까지 확인했다. 진짜 모델 API는 키가 없어 부르지 않았다 — 진짜 키로 한 번 돌려 보는 것은 남은 일이다.

@@ -2,7 +2,7 @@
   "id": "autocastify-video",
   "name": "autocastify 영상 엔진",
   "contract": 1,
-  "run": ["engine/target/release/video", "app", "--base", "."],
+  "run": ["scripts/hive-app.sh"],
   "permissions": ["notify"],
   "actions_write": [
     "render_submit",

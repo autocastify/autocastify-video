@@ -1,34 +1,33 @@
 # autocastify-video
 
-JSON 장면 문서 하나에서 게임 소개 영상 수준의 MP4를 화면 없이 직접 그리는 네이티브 합성 엔진(Rust). autocastify와 HTTP로 연동하며 Remotion과 병행하다가 새 엔진이 다 맡으면 Remotion을 대체한다.
+JSON 장면 문서 하나에서 MP4를 화면 없이 직접 그리는 네이티브 영상 합성 엔진(Rust). CPU만으로 끝까지 돌고, 제어 표면은 CLI·HTTP·MCP이며, 말 한 줄로 AI에게 영상을 만들고 고치게 하는 편집기 화면이 함께 들어 있다.
 
-- 설계: [docs/design.md](docs/design.md) — 표면 표는 §6, Remotion과의 차이는 §6.1, 설정·타임라인·판은 §11
-- 기준 영상 기법 표(완료 기준): [docs/reference-techniques.md](docs/reference-techniques.md)
-- 작업 계획: [docs/tasks/README.md](docs/tasks/README.md)
-- 문서 스키마: [schema/videodoc.v1.schema.json](schema/videodoc.v1.schema.json) · 예시 [examples/intro-first.json](examples/intro-first.json) · 도형·이미지·전환 [examples/game-intro-elements.json](examples/game-intro-elements.json)
+- 설계: [docs/design.md](docs/design.md) · 편집기: [docs/editor.md](docs/editor.md) · 기준 영상 기법 표: [docs/reference-techniques.md](docs/reference-techniques.md)
+- 문서 스키마: [schema/videodoc.v1.schema.json](schema/videodoc.v1.schema.json) · 예시 [examples/intro-first.json](examples/intro-first.json)
+- 기여 규칙: [AGENTS.md](AGENTS.md)
 
 ## 빌드
 
+필요 도구: cargo(Rust), ffmpeg·ffprobe, 편집기 화면은 node·pnpm.
+
 ```bash
-. ~/.cargo/env
 cd engine && cargo build --release      # engine/target/release/video
 cargo test --release                    # 단위 + CLI 통합 + HTTP·MCP 통합(ffmpeg·ffprobe 필요)
+scripts/build-editor.sh                 # 편집기 화면(editor/dist)
 ```
 
 ## 하이브 앱으로 설치
 
-설명 파일은 `hive-app.json`(run: `video app`). 클론한 폴더에서 설치본을 만들고 설치한다 — 필요 도구: cargo·node(pnpm)·ffmpeg(ffprobe 포함).
+설명 파일은 `hive-app.json`, 시작 스크립트는 `scripts/hive-app.sh`다. 스크립트가 하이브가 주는 환경 값(`HIVE_APP_*`)을 엔진의 일반 설정(`VIDEO_DATA_DIR`·`VIDEO_PORT`·`VIDEO_ALLOWED_ORIGINS`·`VIDEO_NOTIFY_URL`·`VIDEO_NOTIFY_TOKEN`)으로 잇고 `video mcp --with-http`를 띄운다(stdio MCP + REST·편집기 화면, 한 프로세스).
 
 ```bash
-scripts/build-app.sh                 # 엔진 release + 편집기 화면 빌드
-hivectl app install "$(pwd)"         # 로컬 폴더 설치
+scripts/build-app.sh                    # 엔진 release + 편집기 화면 빌드
+hivectl app install "$(pwd)"            # 로컬 폴더 설치
 ```
-
-`video app`은 한 프로세스로 stdio MCP(하이브가 쥔다, stdout은 MCP만·로그는 stderr)와 REST·편집기 화면(`HIVE_APP_PORT`, 없으면 3500)을 띄운다. 데이터·캐시는 `HIVE_APP_DATA/video-engine` 아래에만 쓴다. `HIVE_APP_API`가 있으면 렌더 완료·실패를 `POST /v1/notify`로 알린다(없으면 아무 일도 없다). 쓰기 동작은 `actions_write`에 적었다.
 
 ## 편집기 화면
 
-`video serve`가 편집기 화면도 낸다(`http://127.0.0.1:3500/`). 화면 빌드는 `scripts/build-editor.sh`, 모델 호출 상대·환경 값은 `docs/editor.md`.
+`video serve`가 편집기 화면도 낸다(`http://127.0.0.1:3500/`). 모델 호출 상대·환경 값은 `docs/editor.md`.
 
 ## 명령줄
 
@@ -43,19 +42,21 @@ video inspect out.mp4 · video beats <소재> · video timeline <문서> · vide
 
 ```bash
 # 띄우기 — 문서 안 상대 경로(서체·소재)는 --base(기본: 띄운 폴더) 기준이라 저장소 루트에서 띄운다
-cd autocastify-video
 engine/target/release/video serve            # [--port 3500] [--mcp-port 3510 | --no-mcp] [--base 폴더] [--data 폴더]
 
 # 헬스 확인
 curl -s http://127.0.0.1:3500/video/apis/health
 
-# 내리기: 띄운 프로세스에 SIGTERM (예: hivectl proc kill <pid> --match "video serve")
+# 내리기: 띄운 프로세스에 SIGTERM
 ```
 
 | 환경 변수 | 뜻 | 기본 |
 |---|---|---|
 | `VIDEO_DATA_DIR` | 등록 문서·렌더 작업·프레임 PNG를 두는 폴더(`--data`가 우선) | `~/.local/share/video-engine` |
 | `VIDEO_RENDER_CONCURRENCY` | 동시에 도는 렌더 수 | 1 |
+| `VIDEO_PORT` | REST 포트(`--port`가 우선) | 3500 |
+| `VIDEO_ALLOWED_ORIGINS` | 브라우저가 부를 수 있는 출처(쉼표로 여럿) | 없음 |
+| `VIDEO_NOTIFY_URL`·`VIDEO_NOTIFY_TOKEN` | 주면 렌더 완료·실패를 그 주소로 `POST {title, body, level}`(토큰은 Bearer) | 없음 |
 | `AUTOCAST_STORAGE_URL` | 결과 업로드할 autocastify 파일 저장소 | `http://127.0.0.1:3340` |
 | `AUTOCAST_INTEGRATION_URL` | 예고편 찾기·구간 내려받기를 부르는 연동 API | `http://127.0.0.1:3360` |
 

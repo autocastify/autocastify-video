@@ -1,6 +1,6 @@
 # 설계 — autocastify-video (네이티브 영상 합성 엔진)
 
-> 상태: 설계 1판(2026-12-06). 언어·라이브러리 선택은 **시험 구현 뒤 확정**이다(§5). 이 문서는 현행 설계만 담고 할 일은 `docs/tasks/`가 소유한다.
+> 상태: 설계 1판(2026-12-06). 언어·라이브러리 선택은 **시험 구현 뒤 확정**이다(§5). 이 문서는 현행 설계만 담고 할 일은 쓰는 쪽의 작업 기록이 소유한다.
 
 ## 1. 목적과 원칙
 
@@ -111,7 +111,7 @@ flowchart LR
 | 타임라인 요약 | `video timeline <doc>` | `POST /timelines`·`GET /documents/:id/timeline` | `get_timeline` |
 | 설정 전부 | `video settings <doc>`·`video formats` | `POST /settings`·`GET /documents/:id/settings`·`GET /formats` | `get_settings` |
 | 박자 뽑기 | `video beats <소재>` | `POST /beats` | `extract_beats` |
-| 소재 찾기·받기 | (`scripts/trailer-test.sh`) | `POST /trailers/lookup`·`POST /clips` | `find_trailer`·`fetch_clip` |
+| 소재 찾기·받기 | (autocastify 쪽 시험 스크립트) | `POST /trailers/lookup`·`POST /clips` | `find_trailer`·`fetch_clip` |
 | 문서 등록·판 | — | `POST/GET /documents`·`GET /documents/:id[?version=]`·`POST /documents/:id/versions`·`POST /documents/:id/revert` | `create_document`·`get_document`·`list_documents`·`add_version`·`revert_version` |
 | 전·후 프레임 | — | `POST /documents/:id/comparisons` | `compare_frames` |
 
@@ -237,7 +237,7 @@ flowchart LR
 
 실측 동기(콘솔 편집기 e2e): 채팅 AI가 만든 1판이 가로 예고편을 세로 화면 가운데에 작게 얹고(`fit: contain`) 3판의 전환·도형·이미지·가림막 글자를 하나도 쓰지 않았다. 원인 하나는 `describe_schema`의 어휘가 **낡았던 것**이다 — `elementKinds`가 `["text"]`, `transitions`가 `cut·fade·flash`뿐이라 "v1 엔진은 text만 그린다"고 AI에게 말하고 있었다. 어휘를 실제(`validate.rs`)에 맞췄다.
 
-- **작성 안내는 새 도구 한 개로 낸다**: `authoring_guide`(HTTP `GET /authoring-guide`). `describe_schema`는 "무엇이 있나"(어휘·스키마), 안내는 "어떻게 쓰나"로 갈라 같은 글이 두 군데 생기지 않게 했다. 정본은 `engine/guide/authoring-guide.md`(세로 화면 cover·초점, 장면 수·길이·박자, 전환·도형·이미지·가림막 글자, 글자 크기·안전 영역)와 본보기 `engine/guide/game-intro.example.json`(`trial/intro-engine.json`에서 값만 `__GAME_NAME__`·`__CLIP_URL__`·`__BANNER_IMAGE_URL__`로 뺀 것) 둘이고 콘솔·연동 앱에 복사하지 않는다.
+- **작성 안내는 새 도구 한 개로 낸다**: `authoring_guide`(HTTP `GET /authoring-guide`). `describe_schema`는 "무엇이 있나"(어휘·스키마), 안내는 "어떻게 쓰나"로 갈라 같은 글이 두 군데 생기지 않게 했다. 정본은 `engine/guide/authoring-guide.md`(세로 화면 cover·초점, 장면 수·길이·박자, 전환·도형·이미지·가림막 글자, 글자 크기·안전 영역)와 본보기 `engine/guide/game-intro.example.json`(옛 시험 문서에서 값만 `__GAME_NAME__`·`__CLIP_URL__`·`__BANNER_IMAGE_URL__`로 뺀 것) 둘이고 콘솔·연동 앱에 복사하지 않는다.
 - 서버 `instructions`·`describe_schema`·`create_document` 도구 설명에 "먼저 authoring_guide를 읽는다"를 넣었다. `describe_schema` 응답 `vocabulary.authoring`도 같은 말을 한다.
 - **find_trailer**: 연동 API의 기본 조회(`makerNames`·`channelIds` 없음)는 넷플릭스 코리아 채널 한정 규칙이라 게임 제목은 NOT_FOUND다(실측). 연동 API는 건드리지 않고, 엔진이 `makerNames`를 채운다 — 호출이 주면 그것, 없으면 주요 제작·유통사 기본 목록(`DEFAULT_MAKERS`, 10개). 호출이 `channelIds`를 줄 수도 있다. 연동 API는 같은 키의 NOT_FOUND를 7일 캐시하므로 키 해시에 `makerNames`·`channelIds`를 넣어, 찾는 범위를 바꾸면 다시 찾는다. 한계: 기본 목록에 없는 제작사 게임(인디 등)은 `makerNames`를 줘야 한다(실측: Supergiant Games 지정 없이는 Hades를 못 찾음, Team Cherry 지정 시 Hollow Knight 찾음).
 - 시험: `engine/tests/http.rs::authoring_guide_example_validates_and_renders` — 안내가 돌려준 본보기를 값만 바꿔 validate 통과·렌더 완료까지 본다.
@@ -260,7 +260,7 @@ flowchart LR
 | 도형 `style.shadow` | `{dx, dy, blur, color}` — 글자와 같은 형식. `rect`·`rrect`·`ellipse`(채움+테두리 실루엣)에 쓴다. `line`·`image`에는 못 쓴다(검증이 거절). 실루엣을 번짐 여백을 둔 레이어에 그려 상자 흐림(반지름 blur/2, 가로·세로 한 번씩)을 먹이고 (dx, dy)만큼 옮겨 도형 아래에 합성한다. 모션의 이동·배율·투명도를 따른다 |
 | 요소 위치와 그림자 | `element_rect`는 그림자를 넣지 않는다(글자 그림자와 같은 규칙) — 도형의 `x…h`는 도형 자체의 자리다 |
 
-시험 영상: `scripts/intro-test.sh`(템플릿 `trial/intro.template.json`에 4판 어휘 반영: pace 장면 0.4~1.5초 0.35배, zoomin 장면 1.0~1.8초 정지, action 전환 wipe `softness 0.35`, 가림막 글자 `softness 0.4`, 패널·칩 그림자). 결과 `trial/out/intro-engine4.mp4`(18.9초 1080x1920, 소리 포함), 렌더 39.1초(영상 1초에 약 2.07초). 정지 구간의 프레임 반복을 접촉 시트로 눈으로도 확인했다. 한 번에 다시 만들기: `scripts/intro-test.sh U8lJRcUeEMs 4 19 1145350 "Hades II" … intro-engine4`(연동 API 3360·파일 저장소 3340 필요).
+시험 영상(4판 어휘 반영: pace 장면 0.4~1.5초 0.35배, zoomin 장면 1.0~1.8초 정지, action 전환 wipe `softness 0.35`, 가림막 글자 `softness 0.4`, 패널·칩 그림자): 18.9초 1080x1920, 소리 포함, 렌더 39.1초(영상 1초에 약 2.07초). 정지 구간의 프레임 반복을 접촉 시트로 눈으로도 확인했다. 시험 스크립트·재료는 쓰는 쪽 저장소(autocastify)로 옮겼다.
 
 테스트(`engine/tests/cli.rs`·`http.rs`): 느린 재생·정지의 소재 시각을 **프레임 바이트 비교**(장면 1.0초 = 소재 0.5초, 정지 구간 네 시각이 같은 프레임, 풀린 뒤 이어짐)와 렌더된 MP4의 프레임 차이(정지 구간 안 < 풀린 뒤)로 확인, 속도 검증 거절, 속도 구간+박자 컷·프레임 수, 부드러운 wipe·wipe-in의 가장자리 색 띠(직선은 순수색만), 도형 그림자의 위치·번짐·그림자 없음 대조, 그림자 거절 규칙, 정지 프레임 의도 판정.
 한계: 슬로모는 프레임을 복제할 뿐 중간 프레임을 만들지 않는다(30fps 소재의 0.35배는 약간 끊겨 보인다). 속도는 즉시 바뀐다(이징 없음). 이미지·선 그림자, 글로우는 없다. 속도 구간마다 ffmpeg를 다시 여는 비용이 있다.
@@ -281,9 +281,9 @@ flowchart LR
 - 실측(2026-12-06, Hades II appid 1145350): 로고 640x360 `hasAlpha: true`, 배너 460x215, 히어로 1920x620, 스크린샷 1920x1080, `missing` 없음. 저작권은 판정하지 않는다(`notice`) — 시험 영상은 로컬 확인용이다.
 - 연동 앱의 실행 중 인스턴스(3360)에는 아직 이 엔드포인트가 올라 있지 않았다(pm2가 옛 빌드). 시험은 새로 빌드한 연동 API를 **다른 포트(3361)**로 따로 띄워 `AUTOCAST_INTEGRATION_URL=http://127.0.0.1:3361`로 불렀다(3360은 건드리지 않았다). 배포는 autocastify 쪽 일이다.
 
-**본보기 문서·작성 안내 개선**(3판 영상 판정, `engine/guide/game-intro.example.json`·`authoring-guide.md`·`trial/intro.template.json`): ① 로고 자리에 네모 배너를 붙이던 것을 **배경 없는 로고**로 바꾸고(없을 때만 배너, 가장자리를 녹임) ② 「죽음을 넘어서」 판을 글자에 맞췄다(높이 400→240, 글자 88→130) ③ 번쩍임은 효과 3프레임·세기 0.5, 전환 0.2초·세기 0.6으로 줄이고 칩은 그림이 보이는 장면으로 옮겼다 ④ 글자를 110~150으로 키우고 글자 꼴을 둘(흰+검정 테두리, 강조색)로 통일 ⑤ `dip` 0.3→0.2초. ⑥ 소리는 손대지 않았다(측정상 조정 불필요, 장면 전환과 소리의 맞음은 사람 귀 판정이 남는다). 새 장면: hook에 로고 등장, `shots` 장면에 스크린샷 두 장 넘기기(액자·그림자·이름 칩), outro에 로고. `pace` 장면은 `shots`로 바뀌고 느린 재생은 `action`으로 옮겼다. 빠뜨림 하나: 3.5~3.8초의 검은 화면 0.3초는 `dip`이 아니라 **소재 예고편 자체가 검게 넘어가는 구간**이다(결과 검사 `blackdetect`가 dip 구간 밖에서 잡음) — 소재를 바꾸거나 `clip.in` 위치를 옮겨야 한다.
+**본보기 문서·작성 안내 개선**(3판 영상 판정, `engine/guide/game-intro.example.json`·`authoring-guide.md`·본보기 문서): ① 로고 자리에 네모 배너를 붙이던 것을 **배경 없는 로고**로 바꾸고(없을 때만 배너, 가장자리를 녹임) ② 「죽음을 넘어서」 판을 글자에 맞췄다(높이 400→240, 글자 88→130) ③ 번쩍임은 효과 3프레임·세기 0.5, 전환 0.2초·세기 0.6으로 줄이고 칩은 그림이 보이는 장면으로 옮겼다 ④ 글자를 110~150으로 키우고 글자 꼴을 둘(흰+검정 테두리, 강조색)로 통일 ⑤ `dip` 0.3→0.2초. ⑥ 소리는 손대지 않았다(측정상 조정 불필요, 장면 전환과 소리의 맞음은 사람 귀 판정이 남는다). 새 장면: hook에 로고 등장, `shots` 장면에 스크린샷 두 장 넘기기(액자·그림자·이름 칩), outro에 로고. `pace` 장면은 `shots`로 바뀌고 느린 재생은 `action`으로 옮겼다. 빠뜨림 하나: 3.5~3.8초의 검은 화면 0.3초는 `dip`이 아니라 **소재 예고편 자체가 검게 넘어가는 구간**이다(결과 검사 `blackdetect`가 dip 구간 밖에서 잡음) — 소재를 바꾸거나 `clip.in` 위치를 옮겨야 한다.
 
-시험 영상: `AUTOCAST_INTEGRATION_URL=… scripts/intro-test.sh U8lJRcUeEMs 4 19 1145350 "Hades II" … intro-engine5` → `trial/out/intro-engine5.mp4`(18.9초 1080x1920, 소리 포함), 접촉 시트 `trial/out/intro-engine5.sheet.png`(0.67초 간격 28장), 찾은 소재 `trial/out/intro-engine5.assets.json`. 테스트(`engine/tests/http.rs`): 가짜 연동 앱으로 MCP `find_game_assets` → 요청 본문이 계약대로 가는지 → 돌아온 주소(로고·스크린샷)로 본보기 문서를 채워 validate·렌더 완료, NOT_FOUND 전달, 연동 앱이 닫혔을 때 `INTEGRATION_UNREACHABLE`, 인자 없음 거절. 한계: 스팀 소재만 된다(콘솔 전용 게임·인디 중 스팀에 없는 것은 NOT_FOUND). 본보기의 `speeds`는 장면이 1초 이상이라는 가정이다(`from`이 장면 길이를 넘으면 검증이 거절한다) — 박자가 촘촘하면 `from`을 줄인다.
+시험 영상: 18.9초 1080x1920, 소리 포함(스크립트·산출물은 쓰는 쪽 저장소로 옮겼다). 테스트(`engine/tests/http.rs`): 가짜 연동 앱으로 MCP `find_game_assets` → 요청 본문이 계약대로 가는지 → 돌아온 주소(로고·스크린샷)로 본보기 문서를 채워 validate·렌더 완료, NOT_FOUND 전달, 연동 앱이 닫혔을 때 `INTEGRATION_UNREACHABLE`, 인자 없음 거절. 한계: 스팀 소재만 된다(콘솔 전용 게임·인디 중 스팀에 없는 것은 NOT_FOUND). 본보기의 `speeds`는 장면이 1초 이상이라는 가정이다(`from`이 장면 길이를 넘으면 검증이 거절한다) — 박자가 촘촘하면 `from`을 줄인다.
 
 ## 15. 예고편 구간 고르기 `scout_trailer` (2026-12-06)
 
@@ -300,7 +300,7 @@ flowchart LR
 - 응답: `skip[]`, `candidates[]{rank,start,duration,score,measures{brightness,motion,cutsPerSecond,loudness},reason}`, `contactSheet{url,png,rows}`, `fetched`. MCP는 시트 PNG를 이미지 콘텐츠로도 싣는다(콘솔 편집기 AI가 보는 쪽).
 - **접촉 시트** — 후보마다 한 줄(구간을 4등분한 지점 프레임 240×135, 왼쪽 위 흰 네모 개수 = 순위), 마지막 줄은 건너뛸 구간 대표 프레임(빨간 테두리).
 
-**검증(실측, 360p 사본)** — 엘든 링 예고편 155초: 도입 0~23.3초(검은 도입·반다이남코·프롬소프트웨어 로고·안개 속 도입)를 건너뛸 구간으로, 후보 1~5위는 전부 게임 장면(`docs/tasks/assets/scout-elden-ring.png`). 발라더스 게이트 3 105초: 도입 0~7.3초(라리안 로고·검은 화면)·끝 카드·끝 검정을 건너뛰고 후보는 게임 장면(`docs/tasks/assets/scout-baldurs-gate3.png`). 테스트: `cargo test --release scout`(분류·구간 묶기 단위, 합성 영상 MCP 통합).
+**검증(실측, 360p 사본)** — 엘든 링 예고편 155초: 도입 0~23.3초(검은 도입·반다이남코·프롬소프트웨어 로고·안개 속 도입)를 건너뛸 구간으로, 후보 1~5위는 전부 게임 장면. 발라더스 게이트 3 105초: 도입 0~7.3초(라리안 로고·검은 화면)·끝 카드·끝 검정을 건너뛰고 후보는 게임 장면. 테스트: `cargo test --release scout`(분류·구간 묶기 단위, 합성 영상 MCP 통합).
 
 **한계** — 휴리스틱이다: 어두운 게임 장면이 길게 정지하면 카드로 잘못 건너뛸 수 있고(앞 시트 건너뛸 줄의 네 번째 칸), 움직임이 적은 끝 카드(불꽃이 이는 로고 등)는 일부만 잡힌다. 후보가 건너뛸 구간에 걸치지 않는 것을 보장하는 도구이지 "좋은 장면"을 판정하지는 않는다 — 시트를 보고 고른다. 박자·컷 맞춤은 `extract_beats`가 이어 맡는다.
 

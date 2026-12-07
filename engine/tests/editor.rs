@@ -25,7 +25,7 @@ fn font() -> String {
     format!("{}/../assets/fonts/NotoSansKR-ksx1001.woff2", env!("CARGO_MANIFEST_DIR"))
 }
 
-/// `video serve`를 띄운다. `args`는 포트 인자를 포함하지 않는다 — 포트는 `HIVE_APP_PORT=0`으로 받는다(환경으로 포트를 받는 길도 함께 확인).
+/// `video serve`를 띄운다. `args`는 포트 인자를 포함하지 않는다 — 포트는 `VIDEO_PORT=0`으로 받는다(환경으로 포트를 받는 길도 함께 확인).
 fn start(name: &str, env: &[(&str, &str)]) -> Server {
     let dir = std::env::temp_dir().join(format!("video-editor-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -38,7 +38,7 @@ fn start(name: &str, env: &[(&str, &str)]) -> Server {
         assert!(ok.success());
     }
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_video"));
-    cmd.args(["serve", "--no-mcp", "--base"]).arg(&dir).arg("--data").arg(dir.join("data")).env("HIVE_APP_PORT", "0").env_remove("ANTHROPIC_API_KEY").env_remove("VIDEO_EDITOR_API_KEY").env_remove("VIDEO_EDITOR_MODEL_PROVIDER").env_remove("HIVE_APP_ORIGIN").env_remove("VIDEO_EDITOR_DIR");
+    cmd.args(["serve", "--no-mcp", "--base"]).arg(&dir).arg("--data").arg(dir.join("data")).env("VIDEO_PORT", "0").env_remove("ANTHROPIC_API_KEY").env_remove("VIDEO_EDITOR_API_KEY").env_remove("VIDEO_EDITOR_MODEL_PROVIDER").env_remove("VIDEO_ALLOWED_ORIGINS").env_remove("VIDEO_EDITOR_DIR");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -107,9 +107,9 @@ fn 편집기_화면을_엔진이_내고_허용_출처만_받는다() {
     std::fs::write(site.join("index.html"), "<!doctype html><title>편집기</title><script src=\"./assets/a.js\"></script>").unwrap();
     std::fs::write(site.join("assets/a.js"), "console.log(1)").unwrap();
     std::fs::write(site.join(".secret"), "x").unwrap();
-    let sv = start("static", &[("VIDEO_EDITOR_DIR", site.to_str().unwrap()), ("HIVE_APP_ORIGIN", "https://hive.example.com")]);
+    let sv = start("static", &[("VIDEO_EDITOR_DIR", site.to_str().unwrap()), ("VIDEO_ALLOWED_ORIGINS", "https://proxy.example.com")]);
 
-    // HIVE_APP_PORT=0으로 포트를 받았다(start가 포트 인자를 안 줬다).
+    // VIDEO_PORT=0으로 포트를 받았다(start가 포트 인자를 안 줬다).
     let (s, b, h) = http(sv.rest, "GET", "/", None, &[]);
     assert_eq!(s, 200);
     assert!(h.to_ascii_lowercase().contains("text/html"), "{h}");
@@ -125,13 +125,13 @@ fn 편집기_화면을_엔진이_내고_허용_출처만_받는다() {
 
     // 허용 출처가 정해져 있으면 그 Origin만 받는다. 같은 출처(엔진 자신의 화면)도 받고 나머지는 403이다.
     let p = "/video/apis/health";
-    assert_eq!(http(sv.rest, "GET", p, None, &[("Origin", "https://hive.example.com")]).0, 200);
-    assert_eq!(http(sv.rest, "GET", p, None, &[("Origin", "https://hive.example.com/")]).0, 200);
+    assert_eq!(http(sv.rest, "GET", p, None, &[("Origin", "https://proxy.example.com")]).0, 200);
+    assert_eq!(http(sv.rest, "GET", p, None, &[("Origin", "https://proxy.example.com/")]).0, 200);
     assert_eq!(http(sv.rest, "GET", p, None, &[("Origin", "https://evil.example")]).0, 403);
-    assert_eq!(http(sv.rest, "GET", p, None, &[("Origin", "http://hive.example.com")]).0, 403);
+    assert_eq!(http(sv.rest, "GET", p, None, &[("Origin", "http://proxy.example.com")]).0, 403);
     assert_eq!(http(sv.rest, "GET", p, None, &[("Origin", "http://127.0.0.1")]).0, 200, "엔진 자신의 화면에서 온 같은 출처");
     // 대신 전달이 허용 출처의 Host를 그대로 넘겨도 받는다. 모르는 Host는 403이다.
-    assert_eq!(http(sv.rest, "GET", p, None, &[("Host", "hive.example.com"), ("Origin", "https://hive.example.com")]).0, 200);
+    assert_eq!(http(sv.rest, "GET", p, None, &[("Host", "proxy.example.com"), ("Origin", "https://proxy.example.com")]).0, 200);
     assert_eq!(http(sv.rest, "GET", p, None, &[("Host", "evil.example")]).0, 403);
 }
 
@@ -142,10 +142,10 @@ fn 허용_출처_환경이_없으면_브라우저_출처는_전부_거절한다(
     std::fs::write(site.join("index.html"), "x").unwrap();
     let sv = start("noorigin", &[("VIDEO_EDITOR_DIR", site.to_str().unwrap())]);
     let p = "/video/apis/health";
-    assert_eq!(http(sv.rest, "GET", p, None, &[("Origin", "https://hive.example.com")]).0, 403);
+    assert_eq!(http(sv.rest, "GET", p, None, &[("Origin", "https://proxy.example.com")]).0, 403);
     assert_eq!(http(sv.rest, "GET", p, None, &[("Origin", "http://localhost:3000")]).0, 403);
     assert_eq!(http(sv.rest, "GET", p, None, &[]).0, 200);
-    assert_eq!(http(sv.rest, "GET", p, None, &[("Host", "hive.example.com")]).0, 403);
+    assert_eq!(http(sv.rest, "GET", p, None, &[("Host", "proxy.example.com")]).0, 403);
 }
 
 /// 가짜 모델 서버 — 요청을 기록하고 미리 정한 응답을 차례로 돌려준다.

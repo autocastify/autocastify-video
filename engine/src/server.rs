@@ -102,7 +102,7 @@ fn read_req(r: &mut BufReader<TcpStream>) -> Result<Option<Req>, ApiError> {
     Ok(Some(Req { method, path: pct_decode(path), query, headers, body }))
 }
 
-/// 브라우저가 부를 수 있는 출처 — `HIVE_APP_ORIGIN`(쉼표로 여럿)에서 읽는다. 없으면 비어 있고 Origin 요청은 (엔진 자신의 화면에서 온 같은 출처 말고는) 전부 거절한다.
+/// 브라우저가 부를 수 있는 출처 — `VIDEO_ALLOWED_ORIGINS`(쉼표로 여럿)에서 읽는다. 없으면 비어 있고 Origin 요청은 (엔진 자신의 화면에서 온 같은 출처 말고는) 전부 거절한다.
 #[derive(Clone, Default, Debug)]
 pub struct Allow {
     /// 정규화한 출처(`scheme://host[:port]`, 소문자, 끝 `/` 없음).
@@ -115,7 +115,7 @@ impl Allow {
     }
 
     pub fn from_env() -> Allow {
-        Allow::new(std::env::var("HIVE_APP_ORIGIN").unwrap_or_default().split(',').map(String::from).collect())
+        Allow::new(std::env::var("VIDEO_ALLOWED_ORIGINS").unwrap_or_default().split(',').map(String::from).collect())
     }
 
     /// 허용 출처의 `host[:port]` — 대신 전달이 원래 Host를 그대로 넘길 때 Host 검사를 통과시킨다.
@@ -411,7 +411,7 @@ fn handle_mcp(ctx: &Ctx, stream: TcpStream) {
 }
 
 /// REST(`rest_port`)와 MCP(`mcp_port`, None이면 안 연다)를 열고 돌려주지 않는다. 포트 0은 운영체제가 고른다(시작할 때 찍는 주소로 안다).
-/// REST(와 선택적으로 HTTP MCP)를 백그라운드 스레드로 띄우고 돌아온다 — 하이브 앱은 주 스레드를 stdio MCP에 쓴다.
+/// REST(와 선택적으로 HTTP MCP)를 백그라운드 스레드로 띄우고 돌아온다(주 스레드는 stdio MCP가 쓴다).
 pub fn serve_background(ctx: Arc<Ctx>, rest_port: u16, mcp_port: Option<u16>) -> anyhow::Result<()> {
     let rest = TcpListener::bind(("127.0.0.1", rest_port))?;
     eprintln!("REST http://127.0.0.1:{}{}", rest.local_addr()?.port(), API);

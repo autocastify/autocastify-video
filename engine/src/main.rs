@@ -6,8 +6,8 @@ mod editor_frames;
 mod editor_model;
 mod httpc;
 mod jobs;
-mod hiveapp;
 mod mcp;
+mod notify;
 mod media;
 mod ops;
 mod render;
@@ -126,33 +126,29 @@ fn main() -> Result<()> {
             println!("{v}");
         }
         "formats" => println!("{}", settings::catalog()),
-        "serve" | "mcp" | "app" => {
+        "serve" | "mcp" => {
             // video serve [--port 3500] [--mcp-port 3510 | --no-mcp] [--base <폴더>] [--data <폴더>]
-            // video mcp: 표준입출력 MCP(서버 없이 같은 도구).
-            // video app: 하이브 앱 입구 — 주 스레드는 stdio MCP(하이브가 쥔다), REST·편집기 화면은 HIVE_APP_PORT(없으면 3500)에 같은 프로세스로 띄운다. 데이터는 HIVE_APP_DATA 아래에만.
+            // video mcp [--with-http [--port 3500]]: 표준입출력 MCP. --with-http면 같은 프로세스에 REST·편집기 화면도 띄운다(stdout은 MCP만, 로그는 stderr).
             let base = arg(&args, "--base").map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
             let data = arg(&args, "--data")
+                .or_else(|| std::env::var("VIDEO_DATA_DIR").ok())
                 .map(PathBuf::from)
-                .or_else(|| if cmd == "app" { hiveapp::app_data().map(|d| d.join("video-engine")) } else { None })
-                .or_else(|| std::env::var("VIDEO_DATA_DIR").ok().map(PathBuf::from))
                 .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".local/share/video-engine"));
             let integration = std::env::var("AUTOCAST_INTEGRATION_URL").unwrap_or_else(|_| "http://127.0.0.1:3360".into());
             let storage = std::env::var("AUTOCAST_STORAGE_URL").unwrap_or_else(|_| "http://127.0.0.1:3340".into());
             let workers = std::env::var("VIDEO_RENDER_CONCURRENCY").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
             let ctx = std::sync::Arc::new(ops::Ctx::new(base, data, integration, storage, workers));
-            if cmd == "mcp" {
-                return mcp::stdio(&ctx);
-            }
-            if cmd == "app" {
-                let port: u16 = std::env::var("HIVE_APP_PORT").ok().filter(|v| !v.trim().is_empty()).map(|v| v.trim().parse()).transpose().context("HIVE_APP_PORT는 포트 번호여야 한다")?.unwrap_or(3500);
-                server::serve_background(ctx.clone(), port, None)?;
-                return mcp::stdio(&ctx);
-            }
-            // 포트: --port > HIVE_APP_PORT(하이브가 정해 준다) > 3500.
+            // 포트: --port > VIDEO_PORT > 3500.
             let port: u16 = match arg(&args, "--port") {
                 Some(v) => v.parse()?,
-                None => std::env::var("HIVE_APP_PORT").ok().filter(|v| !v.trim().is_empty()).map(|v| v.trim().parse()).transpose().context("HIVE_APP_PORT는 포트 번호여야 한다")?.unwrap_or(3500),
+                None => std::env::var("VIDEO_PORT").ok().filter(|v| !v.trim().is_empty()).map(|v| v.trim().parse()).transpose().context("VIDEO_PORT는 포트 번호여야 한다")?.unwrap_or(3500),
             };
+            if cmd == "mcp" {
+                if args.iter().any(|a| a == "--with-http") {
+                    server::serve_background(ctx.clone(), port, None)?;
+                }
+                return mcp::stdio(&ctx);
+            }
             let mcp_port: Option<u16> = if args.iter().any(|a| a == "--no-mcp") { None } else { Some(arg(&args, "--mcp-port").map(|v| v.parse()).transpose()?.unwrap_or(3510)) };
             server::serve(ctx, port, mcp_port)?;
         }
