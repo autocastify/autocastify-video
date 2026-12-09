@@ -1,6 +1,6 @@
 {
   "id": "autocastify-video",
-  "name": "autocastify 영상 엔진",
+  "name": "영상 편집기",
   "contract": 1,
   "run": { "command": "scripts/hive-app.sh" },
   "permissions": ["notify"],
