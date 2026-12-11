@@ -1,3 +1,4 @@
 target/
 testdata/out/
 testdata/*.mp4
+dist/

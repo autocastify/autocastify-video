@@ -8,4 +8,7 @@ cd "$(dirname "$0")/.."
 [ -n "${HIVE_APP_ORIGIN:-}" ] && export VIDEO_ALLOWED_ORIGINS="$HIVE_APP_ORIGIN"
 [ -n "${HIVE_APP_API:-}" ] && export VIDEO_NOTIFY_URL="${HIVE_APP_API%/}/v1/notify"
 [ -n "${HIVE_APP_TOKEN:-}" ] && export VIDEO_NOTIFY_TOKEN="$HIVE_APP_TOKEN"
-exec engine/target/release/video mcp --with-http --base .
+# 릴리스 묶음은 bin/video, 폴더 설치(개발 모드)는 engine/target/release/video.
+BIN=bin/video
+[ -x "$BIN" ] || BIN=engine/target/release/video
+exec "$BIN" mcp --with-http --base .

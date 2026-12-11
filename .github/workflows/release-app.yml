@@ -1,0 +1,41 @@
+name: release-app
+
+# 태그(v*)를 밀면 OS별 묶음을 만들어 그 태그의 릴리스에 올린다. 태그는 사람이 단다.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+          - os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+          package_json_file: editor/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 묶음 만들기
+        run: scripts/package-app.sh
+      - name: 릴리스에 올리기
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "autocastify-video $TAG"
+          gh release upload "$TAG" dist/*.zip dist/*.zip.sha256 --clobber

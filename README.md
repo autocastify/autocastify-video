@@ -20,10 +20,18 @@ scripts/build-editor.sh                 # 편집기 화면(editor/dist)
 
 설명 파일은 `hive-app.json`, 시작 스크립트는 `scripts/hive-app.sh`다. 스크립트가 하이브가 주는 환경 값(`HIVE_APP_*`)을 엔진의 일반 설정(`VIDEO_DATA_DIR`·`VIDEO_PORT`·`VIDEO_ALLOWED_ORIGINS`·`VIDEO_NOTIFY_URL`·`VIDEO_NOTIFY_TOKEN`)으로 잇고 `video mcp --with-http`를 띄운다(stdio MCP + REST·편집기 화면, 한 프로세스).
 
+설치 방식은 둘이다.
+
+- **릴리스 묶음** — 태그(`v*`)를 밀면 `.github/workflows/release-app.yml`이 OS별 묶음 `autocastify-video-<GOOS>-<GOARCH>.zip`과 `.sha256`을 그 태그의 릴리스에 올린다. 사용자 PC에서 빌드하지 않는다. 묶음에는 `hive-app.json`·`scripts/hive-app.sh`·`bin/video`·`editor/dist/`·`assets/fonts/`가 든다.
+- **폴더 설치(개발 모드)** — 소스 폴더를 그대로 설치한다. 시작 스크립트는 `bin/video`가 없으면 `engine/target/release/video`를 쓴다.
+
 ```bash
-scripts/build-app.sh                    # 엔진 release + 편집기 화면 빌드
+scripts/package-app.sh                  # 이 PC용 묶음 → dist/autocastify-video-<GOOS>-<GOARCH>.zip(+.sha256)
+scripts/build-app.sh                    # 개발 모드: 엔진 release + 편집기 화면 빌드
 hivectl app install "$(pwd)"            # 로컬 폴더 설치
 ```
+
+대상은 darwin-arm64·linux-amd64다. 윈도우 묶음은 없다 — 시작 스크립트가 bash라 그대로 돌지 않는다. 바깥 프로그램 `ffmpeg`(`ffprobe` 포함)가 PATH에 있어야 한다(`hive-app.json`의 `requires`).
 
 ## 편집기 화면
 
