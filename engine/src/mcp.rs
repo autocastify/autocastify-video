@@ -9,7 +9,7 @@ const PROTOCOL: &str = "2025-03-26";
 /// 서버가 처음에 AI에게 건네는 안내 — 빈 상태에서 영상을 만드는 순서.
 const INSTRUCTIONS: &str = "JSON 장면 문서(VideoDoc v1)를 MP4로 그리는 영상 엔진이다. 엔진이 그릴 수 있는 것이 곧 스키마라 문서에 코드·식을 넣지 않는다.\n\
 순서: ① authoring_guide(시안 → 허락 → 템플릿 → 영상 순서와 쓰는 법)와 describe_schema(스키마·어휘)를 먼저 읽는다 — 요청마다 시안을 새로 만들고(장면 구성+장면마다 render_still) 사람이 허락하면 그 시안대로 문서·템플릿을 새로 짠다. 예시 문서를 골라 값만 바꾸지 않는다. 같은 모양을 자료만 바꿔 여러 번 찍을 때는 template_save → template_render ② 소재가 필요하면 가진 이미지·영상 주소를 sources에 쓰고, 영상 박자에 맞추려면 extract_beats로 박자를 본다(게임 소재가 필요할 때만 소재 도구 find_trailer → scout_trailer → fetch_clip, find_game_assets를 쓴다) ③ 문서를 쓰고 declarative_validate로 거른다 \
-④ create_document로 1판을 등록하고 고칠 때마다 add_version으로 판을 쌓는다(revert_version으로 되돌린다) ⑤ render_still·compare_frames로 눈으로 확인한다 ⑥ render_submit → render_status를 부르다 COMPLETED면 videoUrl을 받는다. \
+④ create_document로 1판을 등록하고 고칠 때마다 add_version으로 판을 쌓는다(revert_version으로 되돌린다) ⑤ render_still·compare_frames로 눈으로 확인한다 ⑥ render_submit → render_status를 부르다 COMPLETED면 videoUrl과 끝난 MP4의 로컬 경로 result.file.path를 받는다. \
 화질·규격·제목은 get_settings가 한 번에 보여 주고, 규격은 create_document의 format, 화질은 render_submit의 quality, 제목·설명·태그는 문서의 meta로 정한다.";
 
 fn tools() -> Value {
@@ -32,12 +32,12 @@ fn tools() -> Value {
          "inputSchema": with(json!({"format": {"type": "string", "description": "document에 width·height·fps가 없을 때 채울 규격 이름: shorts-vertical|landscape|square"}}), json!([])), "annotations": {"readOnlyHint": true}},
         {"name": "render_still", "description": "영상의 한 시각(at, 초)을 PNG 한 장으로 그리고 그 시각에 보이는 요소별 화면 위치·크기(elements: id=<장면id>/<요소id>, x·y·w·h = 그 시각 실제 그려진 자리(모션·글자 폭 반영), box = 문서 원래 박스, drawn)를 낸다. 결과 확인용. 이미지가 함께 온다.",
          "inputSchema": with(json!({"at": {"type": "number", "description": "초"}}), json!(["at"])), "annotations": {"readOnlyHint": true}},
-        {"name": "render_submit", "description": "렌더를 큐에 제출한다(검증을 통과해야 한다 — 문제는 오류 details). 응답의 id를 render_status로 조회한다. quality는 'preview'|'standard'(기본)|'high' 또는 {name, x264Preset, crf}. upload {bucket, objectKey}를 주면 끝난 MP4를 autocastify 파일 저장소에 올려 result.file{id, contentUrl, url}로 준다(버킷은 미리 있어야 한다). 문서의 meta(제목·설명·태그)는 렌더에 쓰이지 않는다.",
+        {"name": "render_submit", "description": "렌더를 큐에 제출한다(검증을 통과해야 한다 — 문제는 오류 details). 응답의 id를 render_status로 조회한다. quality는 'preview'|'standard'(기본)|'high' 또는 {name, x264Preset, crf}. upload {bucket, objectKey}를 주면 끝난 MP4를 autocastify 파일 저장소에 올려 result.file{id, contentUrl, url}로 준다(버킷은 미리 있어야 한다). 올리지 않아도 끝나면 result.file.path에 이 PC의 MP4 절대 경로가 있다. 문서의 meta(제목·설명·태그)는 렌더에 쓰이지 않는다.",
          "inputSchema": with(json!({
             "quality": {"description": "화질 단계 이름 또는 {name, x264Preset, crf} 객체. 기본 standard(veryfast, crf 16)", "oneOf": [{"type": "string", "enum": ["preview", "standard", "high"]}, {"type": "object"}]},
             "upload": {"type": "object", "description": "결과를 파일 저장소에 올린다", "properties": {"bucket": {"type": "string"}, "objectKey": {"type": "string"}}, "required": ["bucket", "objectKey"]},
             "sourceRunId": {"type": "string"}, "sourceStep": {"type": "string"}}), json!([]))},
-        {"name": "render_status", "description": "렌더 작업 하나의 상태(QUEUED·RENDERING·COMPLETED·FAILED·CANCELLED)·progress(0~1)·오류를 본다. COMPLETED면 videoUrl(REST 서버 기준 경로)과 result(렌더 시간·박자·업로드한 파일)가 있다.",
+        {"name": "render_status", "description": "렌더 작업 하나의 상태(QUEUED·RENDERING·COMPLETED·FAILED·CANCELLED)·progress(0~1)·오류를 본다. COMPLETED면 videoUrl(REST 서버 기준 경로)과 result(렌더 시간·박자·파일)가 있다. 끝난 MP4의 이 PC 절대 경로는 result.file.path(크기 result.file.bytes) — 로컬 파일을 받는 다른 도구(영상 올리기 등)에 그대로 넘긴다. 파일은 엔진이 지우지 않는다(데이터 폴더 `renders/`).",
          "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}, "annotations": {"readOnlyHint": true}},
         {"name": "render_list", "description": "렌더 작업 목록(최근 것이 앞). status로 거른다.",
          "inputSchema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["QUEUED", "RENDERING", "COMPLETED", "FAILED", "CANCELLED"]}}}, "annotations": {"readOnlyHint": true}},
@@ -61,7 +61,7 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"template": {"type": "string"}}, "required": ["template"]}, "annotations": {"readOnlyHint": true}},
         {"name": "template_fill", "description": "템플릿에 자료(data 공통 값, rows 반복 행)를 넣어 영상 문서를 만들고 검증한다(렌더 없음). 자료가 모자라면 MISSING_DATA와 빠진 이름을 낸다.",
          "inputSchema": {"type": "object", "properties": {"template": {"type": "string"}, "data": {"type": "object"}, "rows": {"type": "array", "items": {"type": "object"}}, "format": {"type": "string"}}, "required": ["template"]}, "annotations": {"readOnlyHint": true}},
-        {"name": "template_render", "description": "템플릿에 자료를 넣어 문서를 등록하고 렌더를 제출한다 — 응답의 job_id를 render_status로 조회한다(긴 일). quality·upload는 render_submit과 같다. 끝나면 inspect_result로 검사한다.",
+        {"name": "template_render", "description": "템플릿에 자료를 넣어 문서를 등록하고 렌더를 제출한다 — 응답의 job_id를 render_status로 조회한다(긴 일 — 끝난 MP4의 경로는 render_status COMPLETED의 result.file.path). quality·upload는 render_submit과 같다. 끝나면 inspect_result로 검사한다.",
          "inputSchema": {"type": "object", "properties": {"template": {"type": "string"}, "data": {"type": "object"}, "rows": {"type": "array", "items": {"type": "object"}}, "format": {"type": "string"}, "quality": {}, "upload": {"type": "object"}}, "required": ["template"]}},
         {"name": "find_trailer", "description": "[소재 도구 — 게임·영화 예고편이 필요할 때] 작품 제목으로 공식 YouTube 예고편(videoId)을 찾는다(autocastify 연동 API). 제목만 줘도 주요 제작·유통사 채널에서 찾는다 — NOT_FOUND면 makerNames(제작·유통사 영문 이름)나 channelIds를 준다. 결과의 videoId를 먼저 scout_trailer에 줘 쓸 만한 구간 후보를 본 뒤 fetch_clip에 준다(예고편 앞은 제작사 로고·검은 도입이라 in:0을 그대로 쓰지 않는다).",
          "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "season": {"type": "string"}, "makerNames": {"type": "array", "items": {"type": "string"}, "description": "제작·유통사 이름들(영상 채널 이름과 정규화해 일치, 최대 10)"}, "channelIds": {"type": "array", "items": {"type": "string"}, "description": "공식 YouTube 채널 id(UC…) 목록 — 주면 makerNames보다 우선"}, "key": {"type": "string", "description": "캐시 키 `<출처>:<작품 키>`(생략하면 제목으로 만든다)"}}, "required": ["title"]}, "annotations": {"readOnlyHint": true}},

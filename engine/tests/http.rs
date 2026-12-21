@@ -240,6 +240,14 @@ fn render_submit_status_video_inspection_and_upload() {
     assert_eq!(done["progress"], json!(1.0));
     assert_eq!(done["result"]["file"]["id"], json!("fake-file-id"));
     assert!(done["result"]["file"]["contentUrl"].as_str().unwrap().ends_with("/files/fake-file-id/content"));
+    // 끝난 MP4의 이 PC 절대 경로 — 업로드 필드 옆에 합쳐지고, 그 파일이 실제로 열리며 결과 검사·영상 응답과 같은 파일이다.
+    let path = std::path::PathBuf::from(done["result"]["file"]["path"].as_str().expect("result.file.path"));
+    assert!(path.is_absolute(), "{path:?}");
+    assert_eq!(path, sv.dir.join("data").join("renders").join(format!("{id}.mp4")).canonicalize().unwrap());
+    let on_disk = std::fs::read(&path).expect("경로의 파일이 열린다");
+    assert_eq!(&on_disk[4..8], b"ftyp");
+    assert_eq!(done["result"]["file"]["bytes"].as_u64(), Some(on_disk.len() as u64));
+    assert_eq!(done["result"]["bytes"], done["result"]["file"]["bytes"]);
     let up = ups.lock().unwrap().clone();
     assert_eq!(up.len(), 1);
     assert_eq!((up[0].0.as_str(), up[0].1.as_str()), ("ok-bucket", "t/a.mp4"));
@@ -260,8 +268,23 @@ fn render_submit_status_video_inspection_and_upload() {
     assert_eq!((s, part.len()), (206, 100));
     // 끝난 작업은 취소·삭제하지 않는다.
     assert_eq!(api(&sv, "DELETE", &format!("/renders/{id}"), None).0, 409);
+    assert!(path.exists(), "취소 거절 뒤에도 결과 파일이 남아 있다");
+    // 업로드하지 않은 작업도 path·bytes가 있다(업로드 필드는 없다). 파일이 사라지면 없는 경로를 알리지 않는다.
+    let (s, v) = api(&sv, "POST", "/renders", Some(&json!({"document": doc("로컬", 1.0), "quality": "preview"})));
+    assert_eq!(s, 202, "{v}");
+    let id2 = v["id"].as_str().unwrap().to_string();
+    let done2 = wait_done(&sv, &id2);
+    assert_eq!(done2["status"], json!("COMPLETED"), "{done2}");
+    let path2 = std::path::PathBuf::from(done2["result"]["file"]["path"].as_str().expect("업로드 없이도 result.file.path"));
+    assert!(path2.is_file());
+    assert!(done2["result"]["file"].get("contentUrl").is_none());
+    assert_ne!(path, path2);
+    std::fs::remove_file(&path2).unwrap();
+    let (_, gone) = api(&sv, "GET", &format!("/renders/{id2}"), None);
+    assert!(gone["result"]["file"].get("path").is_none(), "{gone}");
     assert_eq!(api(&sv, "GET", "/renders/nope", None).0, 404);
-    assert_eq!(api(&sv, "GET", "/renders?status=COMPLETED", None).1.as_array().unwrap().len(), 1);
+    // 완료 목록: 위에서 끝낸 둘(파일이 지워진 둘째도 상태는 COMPLETED로 남는다).
+    assert_eq!(api(&sv, "GET", "/renders?status=COMPLETED", None).1.as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -421,6 +444,8 @@ fn mcp_tools_over_http() {
         let j: Value = serde_json::from_str(s["content"][0]["text"].as_str().unwrap()).unwrap();
         if j["status"] == json!("COMPLETED") {
             assert!(j["videoUrl"].as_str().unwrap().ends_with("/video"));
+            let p = j["result"]["file"]["path"].as_str().expect("MCP render_status의 result.file.path");
+            assert!(std::path::Path::new(p).is_absolute() && std::fs::metadata(p).unwrap().len() > 1000, "{j}");
             break;
         }
         assert_ne!(j["status"], json!("FAILED"), "{j}");

@@ -104,7 +104,7 @@ flowchart LR
 | 프레임 PNG + 요소 위치 | `video frame <doc> --at <초> -o x.png` | `POST /frames` → JSON(`png`·`url`·`elements`), `GET /files/frames/<이름>.png` | `render_still`(이미지 동봉) |
 | 렌더 제출 | `video render <doc> -o out.mp4 [--quality …]` | `POST /renders` → 202 | `render_submit` |
 | 상태·목록·취소 | — | `GET /renders/:id`·`GET /renders?status=`·`DELETE /renders/:id` | `render_status`·`render_list`·`render_cancel` |
-| 결과 영상 | — | `GET /renders/:id/video`(Range 지원) | (`videoUrl`) |
+| 결과 영상 | — | `GET /renders/:id/video`(Range 지원) | (`videoUrl`) · 로컬 파일은 `render_status`의 `result.file.path` |
 | 결과 검사 | `video inspect <mp4>` | `GET /renders/:id/inspection` | `inspect_result` |
 | 스키마·어휘·예시 | — | `GET /describe` | `describe_schema` |
 | 작성 안내(시안 → 허락 → 템플릿 → 영상)·쓰임 예시 문서 | — | `GET /authoring-guide` | `authoring_guide` |
@@ -121,6 +121,8 @@ flowchart LR
 - 문서는 요청에 직접 싣거나(`document`) 등록한 문서의 판을 가리킨다(`documentId`·`version`). 문서 안 상대 경로(서체·소재)는 서버의 `--base`(기본: 서버를 띄운 폴더) 기준이다. 소재가 http 주소면 `~/.cache/video-engine/`에 한 번 받는다.
 - 렌더는 큐에 올라 작업자 스레드(기본 1, `VIDEO_RENDER_CONCURRENCY`)가 하나씩 돈다 — 같은 기계에서 autocastify 운영이 돌아 CPU·메모리를 몰아 쓰지 않으려는 것이다. 작업 상태는 `<데이터>/renders/<id>.json`에도 남아 서버를 다시 띄워도 읽힌다(돌던 작업은 FAILED로 마감). 데이터 폴더: `--data`·`VIDEO_DATA_DIR`·기본 `~/.local/share/video-engine`.
 - 삭제는 CLI·MCP에 노출하지 않는다 — `DELETE /renders/:id`와 `render_cancel`은 대기·진행 중 작업의 취소뿐이고 끝난 작업은 409다.
+- 결과 파일의 로컬 경로: 렌더가 끝나(`COMPLETED`) `render_status`·`GET /renders/:id`를 보면 `result.file{path, bytes}` — `path`는 이 PC의 **절대 경로**(`<데이터>/renders/<작업 id>.mp4`를 정규화한 것), `bytes`는 그 파일 크기다. `inspect_result`·`GET /renders/:id/video`가 여는 파일과 같다. 로컬 파일을 받는 다른 도구(영상 올리기 등)에 `path`를 그대로 넘기려는 것이다. `upload`로 올렸다면 같은 `file` 안에 `id`·`contentUrl`·`url`이 함께 있다(`path`·`bytes`는 업로드 여부와 무관하게 있다). 보일 때마다 파일을 다시 확인해 합치므로, 데이터 폴더를 옮겼거나 파일이 사라졌으면 `path`·`bytes`를 내지 않는다(없는 경로를 알리지 않는다). `template_render`·`render_submit`의 첫 응답은 제출 직후라 경로가 없고, 끝난 뒤 `render_status`로 받는다. 엔진 코드는 쓰는 쪽을 모른다 — 경로는 엔진 데이터 폴더(`--data`·`VIDEO_DATA_DIR`) 아래 것뿐이다.
+- 결과 파일을 두는 기간(지우는 규칙): **엔진은 끝난 결과 MP4를 스스로 지우지 않는다.** 경로를 내주고 바로 지우면 그 경로를 받아 간 도구(올리기·후처리)가 못 여니, 끝난 작업의 파일은 데이터 폴더의 `renders/`에 계속 둔다. 지우는 경우는 둘뿐이다: ① 렌더 도중 취소한 작업의 미완성 파일(엔진이 지운다) ② 사람·쓰는 쪽이 데이터 폴더를 직접 정리할 때(엔진 밖). 끝난 작업의 `DELETE`·삭제 도구는 노출하지 않는다(위). 그래서 렌더가 쌓이면 디스크가 는다 — 정리는 쓰는 쪽이 데이터 폴더를 관리하는 일이고, 엔진이 알아서 오래된 것을 지우는 규칙은 두지 않는다(받아 간 경로가 사라지는 일을 막으려는 것). 정리해 파일이 없어진 작업은 상태 레코드(`<데이터>/renders/<id>.json`)만 남고 `path`가 빠진다.
 - 결과 파일 올리기: `POST /renders`의 `upload: {bucket, objectKey}` — 끝난 MP4를 `POST <저장소>/file-storage/apis/buckets/<버킷>/files`(multipart `file` + `objectKey`)로 올려 `result.file{id, contentUrl, url}`을 싣는다. 저장소 주소는 `AUTOCAST_STORAGE_URL`(기본 `http://127.0.0.1:3340`). 버킷은 미리 있어야 한다 — 엔진은 만들지 않고, 없으면 제출 때 저장소의 오류(404 `Bucket not found`)를 그대로 돌려준다(렌더 전에 막는다).
 - 소재 찾기·받기는 autocastify 연동 API(`AUTOCAST_INTEGRATION_URL`, 기본 `http://127.0.0.1:3360`)를 부른다: `POST /integration/apis/trailers/lookup`, `POST /integration/apis/youtube/clips`. 연동 API가 없으면 502 `INTEGRATION_UNREACHABLE`.
 
@@ -133,7 +135,7 @@ flowchart LR
 | 입력 | `compositionId` + `inputProps`(React 컴포지션 props) | `document`(VideoDoc JSON) 또는 `documentId`+`version` | 엔진이 그릴 수 있는 것이 곧 스키마다. 컴포지션 개념이 없다 |
 | 컴포지션 목록·패턴·제작 재료 | `compositions`·`composition_list`·`declarative_patterns`… | `GET /describe`·`describe_schema`(스키마·어휘·예시 한 번에) | 컴포지션이 없고 어휘가 하나다 |
 | 렌더 응답 필드 | `compositionId`·`inputProps` | `documentId`·`version`·`quality`·`frames`·`fps`·`result`(렌더 시간·박자·업로드 파일) | 입력이 다르다. `inputProps` 자리의 문서는 응답에 되풀이하지 않는다 |
-| 결과 받기 | `GET /renders/{id}/video` | 같다(+ Range) · 선택으로 `upload`한 파일 저장소 주소 `result.file` | 파이프라인 다음 단계가 파일 저장소 주소로 받게 한다 |
+| 결과 받기 | `GET /renders/{id}/video` | 같다(+ Range) · 끝나면 이 PC의 MP4 절대 경로 `result.file.path`, 선택으로 `upload`한 파일 저장소 주소(`result.file`의 `contentUrl`·`url`) | 파이프라인 다음 단계가 로컬 경로나 파일 저장소 주소로 받게 한다 |
 | 끝난 작업 `DELETE` | 결과 파일·레코드를 삭제(204) | 409 `RENDER_NOT_CANCELLABLE`(삭제 없음) | 삭제를 노출하지 않는 원칙 |
 | 취소 응답 | 204 본문 없음 | 200 + 작업(`status: CANCELLED`) | 새 상태를 바로 보이려고 |
 | 오류 본문 | Nest 기본 형식 / zod flatten | 공통 에러 페이로드 `{error:{code,message,timestamp,details?}}` | 지침 `error-payload.md` |

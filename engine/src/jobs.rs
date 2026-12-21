@@ -149,6 +149,32 @@ impl Jobs {
         let _ = std::fs::write(self.dir.join(format!("{}.json", j.id)), serde_json::to_vec_pretty(&self.view(j)).unwrap_or_default());
     }
 
+    /// 끝난 MP4가 이 PC의 어디에 있는지 — `result.file`에 `path`(절대 경로)·`bytes`를 합친다.
+    /// 업로드한 작업이면 `file`에 이미 `id`·`contentUrl`·`url`이 있고, 그 옆에 합친다(기존 필드는 그대로).
+    /// 저장해 둔 값을 믿지 않고 보일 때마다 파일을 다시 본다 — 데이터 폴더가 옮겨졌거나 파일이 지워졌으면 `path`를 내지 않는다(없는 경로를 알리지 않는다).
+    fn result_with_file(&self, j: &Job) -> Value {
+        let Some(result) = &j.result else { return Value::Null };
+        let mut result = result.clone();
+        if j.status != "COMPLETED" {
+            return result;
+        }
+        let mut file = result.get("file").and_then(|f| f.as_object()).cloned().unwrap_or_default();
+        file.remove("path");
+        file.remove("bytes");
+        if let Ok(abs) = std::fs::canonicalize(self.mp4_path(&j.id)) {
+            if let Ok(meta) = std::fs::metadata(&abs) {
+                file.insert("path".into(), json!(abs.to_string_lossy()));
+                file.insert("bytes".into(), json!(meta.len()));
+            }
+        }
+        if let Some(obj) = result.as_object_mut() {
+            if !file.is_empty() {
+                obj.insert("file".into(), Value::Object(file));
+            }
+        }
+        result
+    }
+
     fn view(&self, j: &Job) -> Value {
         let done = j.ctl.done.load(Ordering::Relaxed);
         let progress = match j.status {
@@ -164,7 +190,7 @@ impl Jobs {
             "frames": j.total_frames, "fps": j.fps,
             "timeline": {"fps": j.fps, "scenes": j.scene_starts.iter().map(|(f, l, i)| json!({"startFrame": f, "label": l, "intent": i})).collect::<Vec<_>>()},
             "createdAt": j.created_at, "updatedAt": j.updated_at,
-            "result": j.result,
+            "result": self.result_with_file(j),
         });
         if j.status == "COMPLETED" {
             v["videoUrl"] = json!(format!("/video/apis/renders/{}/video", j.id));

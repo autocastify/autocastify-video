@@ -76,7 +76,7 @@ pm2 등록·자동 기동은 하지 않는다(운영 반영은 사람이 정한�
 # 제출(202 + 작업 id) → 상태 조회 → 영상
 curl -s -X POST http://127.0.0.1:3500/video/apis/renders -H 'content-type: application/json' \
   -d '{"document": <VideoDoc JSON>, "quality": "standard", "upload": {"bucket": "<있는 버킷>", "objectKey": "경로/out.mp4"}}'
-curl -s http://127.0.0.1:3500/video/apis/renders/<id>               # status·progress·result.file
+curl -s http://127.0.0.1:3500/video/apis/renders/<id>               # status·progress·result.file(끝나면 path = 이 PC의 MP4 절대 경로, bytes)
 curl -s -o out.mp4 http://127.0.0.1:3500/video/apis/renders/<id>/video
 ```
 

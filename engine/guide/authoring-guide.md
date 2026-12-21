@@ -8,7 +8,7 @@
 1. **시안** — 요청(주제·길이·세로/가로·가진 소재)으로 장면 구성(장면마다 무엇을 보이고 글자는 무엇인가)을 이 요청에 맞게 새로 짠다. 문서를 쓰고 `declarative_validate`·`create_document{format}`(세로 쇼츠 `shorts-vertical`·`landscape`·`square`) 뒤 `render_still`로 장면마다 한 장씩 눈으로 본다(고치면 `add_version`). 소재가 없으면 글자·도형·숫자·그래프만으로도 된다. 소재 주소는 `sources`에 넣고, 영상 클립이면 `extract_beats`로 박자를 본다(박자에 맞출 때). 문서 `meta`에 제목·설명·태그.
 2. **허락** — 시안(장면 구성과 장면별 그림)을 사람에게 보이고 허락을 받는다. 고치라고 하면 1로 돌아간다.
 3. **템플릿** — 허락된 시안대로 자료 자리가 있는 템플릿을 새로 만든다 — `template_save{name, document, repeatScene, sample}`. 자료 자리는 글자 값 어디든 `{{이름}}`(값 전체가 `"{{이름}}"`이면 숫자 그대로). 같은 모양이 자료 행마다 반복되는 장면(상품 5개 등)은 그 장면 id를 `repeatScene`에 주면 행마다 복제된다 — 그 장면 안에서만 행 값과 `{{_index}}`(1부터)를 쓰고, 행마다 다른 이미지·영상 주소는 `sources` 이름에 `{{_index}}`를 넣어(`"img{{_index}}"`) 만든다. `sample{data, rows}`(견본 자료)로 채운 문서가 검증을 통과해야 저장된다. 한 번뿐인 영상이면 템플릿 없이 시안 문서를 그대로 렌더해도 된다.
-4. **자료를 넣어 영상** — `template_fill{template, data, rows}`로 채워 검증하고, `template_render`로 렌더를 제출한다(응답 `job_id` → `render_status` → `inspect_result`). `data`는 공통 값, `rows`는 반복 행. 자료가 모자라면 `MISSING_DATA`가 빠진 이름을 알린다. 시안 문서를 직접 렌더할 때는 `render_submit`.
+4. **자료를 넣어 영상** — `template_fill{template, data, rows}`로 채워 검증하고, `template_render`로 렌더를 제출한다(응답 `job_id` → `render_status` → `inspect_result`). 끝난 MP4의 이 PC 절대 경로는 `render_status`가 COMPLETED일 때의 `result.file.path`다 — 영상을 올리는 등 로컬 파일을 받는 다른 도구에는 그 경로를 그대로 넘긴다. `data`는 공통 값, `rows`는 반복 행. 자료가 모자라면 `MISSING_DATA`가 빠진 이름을 알린다. 시안 문서를 직접 렌더할 때는 `render_submit`.
 
 소재를 찾는 도구(`find_trailer`·`scout_trailer`·`fetch_clip`·`find_game_assets`)는 소재 도구 중 일부일 뿐이다. 이미지·영상 주소를 이미 갖고 있으면 쓰지 않는다.
 
