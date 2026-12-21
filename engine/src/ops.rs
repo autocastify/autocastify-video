@@ -492,14 +492,31 @@ fn relay(r: anyhow::Result<httpc::Response>, what: &str) -> ApiResult<Value> {
 // ---- AI가 문서를 쓰는 데 필요한 것 ----
 
 /// 작성 안내와 본보기 문서 — 어휘(`describe`)가 "무엇이 있나"라면 이것은 "어떻게 쓰나"다. 정본은 여기 한 곳.
+/// `guide`는 영상 종류와 무관한 쓰는 법이고, `examples`는 종류별 본보기(일반·상품 소개·게임 소개)다.
+/// `example`·`exampleFill`·`exampleName`은 기본 본보기(general)를 가리킨다.
 pub fn authoring_guide() -> Value {
+    let doc = |s: &str| serde_json::from_str::<Value>(s).unwrap_or(Value::Null);
+    let general = doc(include_str!("../guide/general.example.json"));
+    let general_fill = "__TITLE__(제목)·__SUBTITLE__(부제)·__POINT_TITLE__(강조할 지점 이름)·__NUMBER__(올라갈 숫자 — 끝값 모양 그대로, 예 $1,234.56)·__CTA__(마지막 문구)를 바꾼다. 소재 없이 글자·도형·숫자·그래프만 쓴 본보기라 sources가 비어 있다 — 이미지·영상이 있으면 sources에 넣고 장면 background.clip·image 요소로 얹는다. 그래프 values·장면 길이도 내용에 맞춘다.";
     json!({
         "guide": include_str!("../guide/authoring-guide.md"),
-        "exampleName": "gameIntro",
-        "example": serde_json::from_str::<Value>(include_str!("../guide/game-intro.example.json")).unwrap_or(Value::Null),
-        "exampleFill": "__GAME_NAME__(게임 이름)·__CLIP_URL__·__CLIP2_URL__·__CLIP3_URL__(scout_trailer가 고른 서로 다른 후보 구간 1·2·3위를 fetch_clip으로 받은 videoUrl — 장면마다 다른 구간이 깔린다. 소리·박자는 __CLIP_URL__(game)만 쓴다. 후보가 하나뿐이면 셋에 같은 주소)·__LOGO_URL__(find_game_assets의 logo.url — 배경 투명 로고. logo가 없으면 banner.url을 쓰되 hook·outro의 가장자리를 어둡게 녹인다)·__SHOT1_URL__·__SHOT2_URL__(find_game_assets의 screenshots[0].url·[1].url, 하나뿐이면 같은 주소)를 바꾼다. audio.out은 소재 길이 이하로, untilBeat·onBeat·fromBeat·atBeat 번호는 extract_beats 결과 박자 수에 맞춰 바꾼다. 글은 게임에 맞게 고친다.",
+        "exampleName": "general",
+        "example": general,
+        "exampleFill": general_fill,
+        "examples": [
+            {"name": "general", "kind": "일반 — 소재 없이 글자·숫자·그래프", "fill": general_fill, "document": general},
+            {"name": "productIntro", "kind": "상품·서비스 소개 — 이미지 5장+글자",
+             "fill": "__PRODUCT_NAME__(상품 이름)·__IMAGE1_URL__~__IMAGE5_URL__(상품 이미지 주소 5개, 적으면 장면을 줄인다)·__CAPTION1__~__CAPTION5__(장면마다 한 줄 8~12자 문구)·__CTA__(마지막 문구)를 바꾼다. 이미지는 흰 판 위에 contain으로 놓는다 — 배경이 투명이거나 흰 사진이 가장 잘 어울린다.",
+             "document": doc(include_str!("../guide/product-intro.example.json"))},
+            {"name": "gameIntro", "kind": "게임 소개 — 영상 클립+로고·스크린샷",
+             "fill": GAME_FILL,
+             "sourceGuide": include_str!("../guide/game-footage.md"),
+             "document": doc(include_str!("../guide/game-intro.example.json"))},
+        ],
     })
 }
+
+const GAME_FILL: &str = "__GAME_NAME__(게임 이름)·__CLIP_URL__·__CLIP2_URL__·__CLIP3_URL__(scout_trailer가 고른 서로 다른 후보 구간 1·2·3위를 fetch_clip으로 받은 videoUrl — 장면마다 다른 구간이 깔린다. 소리·박자는 __CLIP_URL__(game)만 쓴다. 후보가 하나뿐이면 셋에 같은 주소)·__LOGO_URL__(find_game_assets의 logo.url — 배경 투명 로고. logo가 없으면 banner.url을 쓰되 hook·outro의 가장자리를 어둡게 녹인다)·__SHOT1_URL__·__SHOT2_URL__(find_game_assets의 screenshots[0].url·[1].url, 하나뿐이면 같은 주소)를 바꾼다. audio.out은 소재 길이 이하로, untilBeat·onBeat·fromBeat·atBeat 번호는 extract_beats 결과 박자 수에 맞춰 바꾼다. 글은 게임에 맞게 고친다.";
 
 /// 스키마 위치와 어휘 — 엔진이 그릴 수 있는 것이 곧 스키마다.
 pub fn describe() -> Value {
@@ -517,7 +534,7 @@ pub fn describe() -> Value {
             "shapeTypes": ["rect", "rrect", "ellipse", "line"],
             "transitions": ["cut", "fade", "flash", "dip", "wipe", "slide", "zoom"],
             "motionPresets": ["fade-up", "scale-in", "slide-left", "slide-right", "fade", "wipe-in"],
-            "authoring": "문서를 쓰기 전에 authoring_guide(GET /authoring-guide)를 읽는다 — 쓰는 법과 값만 바꿔 쓰는 본보기 문서",
+            "authoring": "문서를 쓰기 전에 authoring_guide(GET /authoring-guide)를 읽는다 — 영상 일반 쓰는 법과 종류별(일반·상품 소개·게임 소개) 본보기 문서",
             "clipFit": ["cover", "contain"],
             "clipSpeeds": "background.clip.speeds: [{from(장면 안 초), speed}] — from부터 그 배속으로 흐른다(첫 from 앞은 clip.speed). speed 0 = 그 시각 프레임을 멈춰 잡는 정지 프레임(그 위에 글자를 얹는다). 소재 소리는 audio 트랙이 따로 가져 속도 영향이 없다. 정지 프레임 구간은 결과 검사가 의도(intended)로 본다",
             "softEdges": "transition.softness(wipe)·motion.softness(wipe-in): 0~1, 가장자리 띠의 폭(이동 길이 비율, 기본 0 = 직선). 도형(rect·rrect)·글자의 style.shadow {dx, dy, blur, color}: 그림자",

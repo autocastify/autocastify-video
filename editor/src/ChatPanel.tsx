@@ -74,7 +74,7 @@ export function ChatPanel({ messages, running, engineUp, picks, text, now, docum
   return (
     <div className="ve-chat">
       <div className="ve-log" role="log" aria-live="polite">
-        {messages.length === 0 ? <p className="ve-hint">무엇을 만들지 적는다. 예: 「Silksong 예고편으로 세로 12초 게임 소개 영상 만들어줘」</p> : null}
+        {messages.length === 0 ? <p className="ve-hint">무엇을 만들지 적는다. 예: 「상품 이미지 5장으로 세로 15초 소개 영상 만들어줘」</p> : null}
         {messages.map((message) => {
           if (message.kind === 'status') {
             return (

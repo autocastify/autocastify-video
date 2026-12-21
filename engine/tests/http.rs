@@ -517,14 +517,48 @@ fn inspection_treats_documented_freeze_frames_as_intended() {
 }
 
 /// 작성 안내가 돌려준 본보기 문서는 값만 바꾸면 검증을 통과하고 그대로 렌더된다 — 안내와 엔진이 어긋나지 않게 한다.
+/// 작성 안내는 영상 종류와 무관하고, 일반·상품 소개 본보기는 값만 바꿔 검증·렌더를 통과한다(게임 전제 없음).
+#[test]
+fn authoring_guide_is_general_and_non_game_examples_render() {
+    let sv = start("guide-general", 1);
+    let (s, g) = api(&sv, "GET", "/authoring-guide", None);
+    assert_eq!(s, 200);
+    let guide = g["guide"].as_str().unwrap();
+    assert!(guide.starts_with("# 영상 문서 작성 안내\n") && !guide.lines().next().unwrap().contains("게임"));
+    assert!(!g["example"].to_string().contains("게임") && g["exampleName"] == json!("general"));
+    let names: Vec<&str> = g["examples"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["general", "productIntro", "gameIntro"]);
+    let ok = Command::new("ffmpeg").args(["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=#3366ff:s=96x54,format=rgba", "-frames:v", "1"]).arg(sv.dir.join("banner.png")).status().unwrap();
+    assert!(ok.success());
+    for name in ["general", "productIntro"] {
+        let ex = g["examples"].as_array().unwrap().iter().find(|e| e["name"] == name).unwrap();
+        let mut text = ex["document"].to_string();
+        for k in ["__TITLE__", "__SUBTITLE__", "__POINT_TITLE__", "__NUMBER__", "__CTA__", "__PRODUCT_NAME__"] {
+            text = text.replace(k, if k == "__NUMBER__" { "$1,234.56" } else { "시험" });
+        }
+        for n in 1..=5 {
+            text = text.replace(&format!("__IMAGE{n}_URL__"), "banner.png").replace(&format!("__CAPTION{n}__"), "한 줄 문구");
+        }
+        assert!(!text.contains("__"), "{name}: 못 바꾼 자리 {text}");
+        let mut doc: Value = serde_json::from_str(&text).unwrap();
+        doc["theme"]["font"]["display"] = json!(font());
+        let (s, v) = api(&sv, "POST", "/validations", Some(&json!({"document": doc})));
+        assert_eq!(s, 200, "{name}: {v}");
+        assert_eq!(v["ok"], json!(true), "{name}: {v}");
+        let (_, r) = api(&sv, "POST", "/renders", Some(&json!({"document": doc, "quality": "preview"})));
+        wait_done(&sv, r["id"].as_str().unwrap());
+    }
+}
+
 #[test]
 fn authoring_guide_example_validates_and_renders() {
     let sv = start("guide", 1);
     let (s, g) = api(&sv, "GET", "/authoring-guide", None);
     assert_eq!(s, 200);
     assert!(g["guide"].as_str().unwrap().contains("cover"));
-    let mut text = g["example"].to_string();
-    let fill = g["exampleFill"].as_str().unwrap();
+    let ex = g["examples"].as_array().unwrap().iter().find(|e| e["name"] == "gameIntro").expect("게임 본보기");
+    let mut text = ex["document"].to_string();
+    let fill = ex["fill"].as_str().unwrap();
     assert!(["__GAME_NAME__", "__CLIP_URL__", "__CLIP2_URL__", "__CLIP3_URL__", "__LOGO_URL__", "__SHOT1_URL__", "__SHOT2_URL__"].iter().all(|k| fill.contains(k) && text.contains(k)));
     let ok = Command::new("ffmpeg").args(["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=#3366ff:s=96x54,format=rgba", "-frames:v", "1"]).arg(sv.dir.join("banner.png")).status().unwrap();
     assert!(ok.success());
@@ -633,6 +667,7 @@ fn find_game_assets_over_mcp_feeds_a_document_that_renders() {
     assert_eq!(reqs.lock().unwrap()[1], json!({"name": "시험 게임"}));
     // 돌아온 주소로 본보기 문서를 채워 검증·렌더한다
     let (_, g) = api(&sv, "GET", "/authoring-guide", None);
+    let g = g["examples"].as_array().unwrap().iter().find(|e| e["name"] == "gameIntro").map(|e| json!({"example": e["document"]})).unwrap();
     let text = g["example"].to_string().replace("__GAME_NAME__", "시험 게임").replace("__CLIP_URL__", "clip.mp4").replace("__CLIP2_URL__", "clip.mp4").replace("__CLIP3_URL__", "clip.mp4").replace("__LOGO_URL__", &logo).replace("__SHOT1_URL__", &s1).replace("__SHOT2_URL__", &s2);
     let mut doc: Value = serde_json::from_str(&text).unwrap();
     doc["theme"]["font"]["display"] = json!(font());

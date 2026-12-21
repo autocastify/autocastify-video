@@ -4,7 +4,7 @@
 
 ## 1. 목적과 원칙
 
-JSON 장면 문서 하나에서 게임 소개 영상 수준의 MP4를 **화면 없이** 직접 그리는 네이티브 합성기. Remotion(브라우저 화면 녹화 방식)보다 화질·제어·속도를 높이고, AI가 문서를 정밀하게 다루게 한다. autocastify와 연동하며 Remotion과 병행하다가 새 엔진이 다 맡으면 Remotion을 버린다.
+JSON 장면 문서 하나에서 방송·쇼츠 수준의 MP4(상품·서비스 소개, 설명, 시세·수치, 게임 소개 등 어떤 영상이든)를 **화면 없이** 직접 그리는 네이티브 합성기. Remotion(브라우저 화면 녹화 방식)보다 화질·제어·속도를 높이고, AI가 문서를 정밀하게 다루게 한다. autocastify와 연동하며 Remotion과 병행하다가 새 엔진이 다 맡으면 Remotion을 버린다.
 
 | 원칙 | 근거 |
 |---|---|
@@ -17,7 +17,7 @@ JSON 장면 문서 하나에서 게임 소개 영상 수준의 MP4를 **화면 �
 
 ## 2. 한계 — 엔진만으로 안 나오는 것
 
-「게임 소개 영상 수준」은 ① 엔진 표현 ② 편집 판단(어디를 어디서 자르나 — 문서를 짓는 AI 쪽) ③ 원본 게임 영상 화질 ④ 소리(음악·박자)의 곱이다. 합성 엔진은 ①만 맡는다. 새 CG·실사 연출은 못 만든다 — 닿는 곳은 「있는 게임 영상을 잘 편집한 소개 영상」이다. 소리는 2판에 원본 영상 소리 트랙·박자 맞춤 컷까지(§9).
+영상의 수준은 ① 엔진 표현 ② 편집 판단(어디를 어디서 자르나 — 문서를 짓는 AI 쪽) ③ 원본 소재 화질 ④ 소리(음악·박자)의 곱이다. 합성 엔진은 ①만 맡는다. 새 CG·실사 연출은 못 만든다 — 닿는 곳은 「있는 소재(이미지·영상·글자·수치)를 잘 편집한 영상」이다. 영상 종류는 문서가 정하고 엔진은 종류를 모른다(게임 소개는 그중 한 본보기). 소리는 2판에 원본 영상 소리 트랙·박자 맞춤 컷까지(§9).
 
 ## 3. 입력 — 장면 문서 `VideoDoc` (JSON, v1)
 
@@ -237,7 +237,7 @@ flowchart LR
 
 실측 동기(콘솔 편집기 e2e): 채팅 AI가 만든 1판이 가로 예고편을 세로 화면 가운데에 작게 얹고(`fit: contain`) 3판의 전환·도형·이미지·가림막 글자를 하나도 쓰지 않았다. 원인 하나는 `describe_schema`의 어휘가 **낡았던 것**이다 — `elementKinds`가 `["text"]`, `transitions`가 `cut·fade·flash`뿐이라 "v1 엔진은 text만 그린다"고 AI에게 말하고 있었다. 어휘를 실제(`validate.rs`)에 맞췄다.
 
-- **작성 안내는 새 도구 한 개로 낸다**: `authoring_guide`(HTTP `GET /authoring-guide`). `describe_schema`는 "무엇이 있나"(어휘·스키마), 안내는 "어떻게 쓰나"로 갈라 같은 글이 두 군데 생기지 않게 했다. 정본은 `engine/guide/authoring-guide.md`(세로 화면 cover·초점, 장면 수·길이·박자, 전환·도형·이미지·가림막 글자, 글자 크기·안전 영역)와 본보기 `engine/guide/game-intro.example.json`(옛 시험 문서에서 값만 `__GAME_NAME__`·`__CLIP_URL__`·`__BANNER_IMAGE_URL__`로 뺀 것) 둘이고 콘솔·연동 앱에 복사하지 않는다.
+- **작성 안내는 새 도구 한 개로 낸다**: `authoring_guide`(HTTP `GET /authoring-guide`). `describe_schema`는 "무엇이 있나"(어휘·스키마), 안내는 "어떻게 쓰나"로 갈라 같은 글이 두 군데 생기지 않게 했다. 정본은 `engine/guide/authoring-guide.md`(영상 종류와 무관한 쓰는 법 — 화면 채우기·장면 길이·박자·전환·도형·숫자·그래프·글자 안전 영역)와 종류별 본보기 `general.example.json`(소재 없이 글자·숫자·그래프)·`product-intro.example.json`(이미지 5장+글자)·`game-intro.example.json`(영상 클립+로고·스크린샷, 소재 순서는 `game-footage.md`)이고 콘솔·연동 앱에 복사하지 않는다. 응답은 `guide`·`examples[{name, kind, fill, document}]`이고 `example`·`exampleFill`은 기본(general)이다. 게임 소재 동작(find_trailer·scout_trailer·fetch_clip·find_game_assets)은 「소재 도구」 중 하나로만 소개한다.
 - 서버 `instructions`·`describe_schema`·`create_document` 도구 설명에 "먼저 authoring_guide를 읽는다"를 넣었다. `describe_schema` 응답 `vocabulary.authoring`도 같은 말을 한다.
 - **find_trailer**: 연동 API의 기본 조회(`makerNames`·`channelIds` 없음)는 넷플릭스 코리아 채널 한정 규칙이라 게임 제목은 NOT_FOUND다(실측). 연동 API는 건드리지 않고, 엔진이 `makerNames`를 채운다 — 호출이 주면 그것, 없으면 주요 제작·유통사 기본 목록(`DEFAULT_MAKERS`, 10개). 호출이 `channelIds`를 줄 수도 있다. 연동 API는 같은 키의 NOT_FOUND를 7일 캐시하므로 키 해시에 `makerNames`·`channelIds`를 넣어, 찾는 범위를 바꾸면 다시 찾는다. 한계: 기본 목록에 없는 제작사 게임(인디 등)은 `makerNames`를 줘야 한다(실측: Supergiant Games 지정 없이는 Hades를 못 찾음, Team Cherry 지정 시 Hollow Knight 찾음).
 - 시험: `engine/tests/http.rs::authoring_guide_example_validates_and_renders` — 안내가 돌려준 본보기를 값만 바꿔 validate 통과·렌더 완료까지 본다.
