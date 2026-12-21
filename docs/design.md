@@ -156,7 +156,7 @@ flowchart LR
 
 - autocastify 앱은 서로 HTTP로만 닿는다. 파이프라인 렌더 단계(`apps/autocast-pipeline-api/src/nodes/render.node.ts`, 지금은 autocast-remotion `POST /renders`)가 엔진을 고르고 새 엔진 `POST /video/apis/renders`를 부른다.
 - autocastify 저장소(`autocastify`)의 변경은 그 경로의 할일로 따로 낸다. 새 엔진의 렌더 API가 서야 연동 할일의 완료 기준을 잴 수 있다.
-- 운영 영상 템플릿 19개는 React 코드라 새 엔진에서 못 돈다. Remotion 제거는 새 엔진이 다 맡은 뒤의 끝 단계다(날짜를 박지 않는다).
+- 옛 Remotion 영상 코드 19개는 React 코드라 새 엔진에서 못 돈다. Remotion 제거는 새 엔진이 다 맡은 뒤의 끝 단계다(날짜를 박지 않는다).
 
 ## 9. 소리와 박자 (2판)
 
