@@ -1,6 +1,6 @@
-name: release-app
+name: release
 
-# 태그(v*)를 밀면 OS별 묶음을 만들어 그 태그의 릴리스에 올린다. 태그는 사람이 단다.
+# 태그(v*)를 밀면 OS별 엔진 묶음을 만들어 그 태그의 릴리스에 올린다. 태그는 사람이 단다.
 on:
   push:
     tags: ["v*"]
@@ -31,11 +31,11 @@ jobs:
         with:
           node-version: 22
       - name: 묶음 만들기
-        run: scripts/package-app.sh
+        run: scripts/package-release.sh
       - name: 릴리스에 올리기
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "autocastify-video $TAG"
-          gh release upload "$TAG" dist/*.zip dist/*.zip.sha256 --clobber
+          gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 --clobber

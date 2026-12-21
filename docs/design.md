@@ -323,6 +323,6 @@ flowchart LR
 - 행마다 다른 소재: `sources` 이름에 `{{_index}}`가 든 항목(`"img{{_index}}"`)은 행마다 하나씩 만들어진다. 요소의 `source`도 `"img{{_index}}"`로 쓴다.
 - 자료가 모자라면 `MISSING_DATA`(빠진 이름 목록), `repeatScene`이 있는데 `rows`가 없으면 `MISSING_ROWS`.
 
-**동작**: `template_save{name, document, repeatScene?, sample{data, rows}, description?, format?}`(견본으로 채운 문서가 검증을 통과해야 저장, 같은 이름은 덮어쓴다, 저장 위치 `<데이터>/templates/<name>.json`) · `template_list` · `template_get` · `template_fill{template, data, rows}`(채워 검증만) · `template_render{template, data, rows, quality?, upload?}`(문서를 등록하고 렌더 제출, 응답 `job_id` = 렌더 작업 id → `render_status`·`inspect_result`; 자동화 흐름의 app_call로 부르는 긴 일 꼴). 하이브 앱 쓰기 동작에 `template_save`·`template_fill`·`template_render`를 올렸다(`hive-app.json`).
+**동작**: `template_save{name, document, repeatScene?, sample{data, rows}, description?, format?}`(견본으로 채운 문서가 검증을 통과해야 저장, 같은 이름은 덮어쓴다, 저장 위치 `<데이터>/templates/<name>.json`) · `template_list` · `template_get` · `template_fill{template, data, rows}`(채워 검증만) · `template_render{template, data, rows, quality?, upload?}`(문서를 등록하고 렌더 제출, 응답 `job_id` = 렌더 작업 id → `render_status`·`inspect_result`; 자동화 흐름의 app_call로 부르는 긴 일 꼴).
 
 시험: `engine/src/template.rs` 단위 2건, `engine/tests/http.rs::template_saves_fills_and_renders_rows`(상품 5행 → 저장 → 모자란 자료 거절 → 채워 검증 6장면 → 렌더 COMPLETED·`frameCountMatches`).
