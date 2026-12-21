@@ -8,7 +8,7 @@ const PROTOCOL: &str = "2025-03-26";
 
 /// 서버가 처음에 AI에게 건네는 안내 — 빈 상태에서 영상을 만드는 순서.
 const INSTRUCTIONS: &str = "JSON 장면 문서(VideoDoc v1)를 MP4로 그리는 영상 엔진이다. 엔진이 그릴 수 있는 것이 곧 스키마라 문서에 코드·식을 넣지 않는다.\n\
-순서: ① authoring_guide(쓰는 법·본보기 문서)와 describe_schema(스키마·어휘)를 먼저 읽는다 ② 소재가 필요하면 가진 이미지·영상 주소를 sources에 쓰고, 영상 박자에 맞추려면 extract_beats로 박자를 본다(게임 소재가 필요할 때만 소재 도구 find_trailer → scout_trailer → fetch_clip, find_game_assets를 쓴다) ③ 문서를 쓰고 declarative_validate로 거른다 \
+순서: ① authoring_guide(시안 → 허락 → 템플릿 → 영상 순서와 쓰는 법)와 describe_schema(스키마·어휘)를 먼저 읽는다 — 요청마다 시안을 새로 만들고(장면 구성+장면마다 render_still) 사람이 허락하면 그 시안대로 문서·템플릿을 새로 짠다. 예시 문서를 골라 값만 바꾸지 않는다. 같은 모양을 자료만 바꿔 여러 번 찍을 때는 template_save → template_render ② 소재가 필요하면 가진 이미지·영상 주소를 sources에 쓰고, 영상 박자에 맞추려면 extract_beats로 박자를 본다(게임 소재가 필요할 때만 소재 도구 find_trailer → scout_trailer → fetch_clip, find_game_assets를 쓴다) ③ 문서를 쓰고 declarative_validate로 거른다 \
 ④ create_document로 1판을 등록하고 고칠 때마다 add_version으로 판을 쌓는다(revert_version으로 되돌린다) ⑤ render_still·compare_frames로 눈으로 확인한다 ⑥ render_submit → render_status를 부르다 COMPLETED면 videoUrl을 받는다. \
 화질·규격·제목은 get_settings가 한 번에 보여 주고, 규격은 create_document의 format, 화질은 render_submit의 quality, 제목·설명·태그는 문서의 meta로 정한다.";
 
@@ -51,8 +51,18 @@ fn tools() -> Value {
          "inputSchema": with(json!({}), json!([])), "annotations": {"readOnlyHint": true}},
         {"name": "extract_beats", "description": "소재(파일 경로나 http 주소)의 소리에서 박자 시각(초, 소재 start 기준 상대)을 뽑는다. mode: auto(기본: 일정한 박자면 격자, 아니면 강한 타격점)|grid|onset. 못 뽑으면 beats가 null이다 — 문서의 beats.times에 시각을 직접 적는다. 컷·글자를 박자에 맞추려면 문서에서 untilBeat·onBeat 등으로 참조한다.",
          "inputSchema": {"type": "object", "properties": {"source": {"type": "string"}, "start": {"type": "number"}, "duration": {"type": "number"}, "mode": {"type": "string", "enum": ["auto", "grid", "onset"]}, "minConfidence": {"type": "number"}}, "required": ["source"]}, "annotations": {"readOnlyHint": true}},
-        {"name": "authoring_guide", "description": "영상 문서를 쓰기 전에 먼저 읽는다 — 어떤 영상이든 쓰는 법(화면 채우기 cover·초점, 장면 수·길이·박자 맞춤, 전환·도형·이미지·가림막 글자의 쓰임, 숫자·그래프, 글자 크기·안전 영역)과 영상 종류별 본보기 문서(examples: 일반·상품 소개·게임 소개 — 값만 바꿔 쓴다). 정본은 이 도구 하나다.",
+        {"name": "authoring_guide", "description": "영상 문서를 쓰기 전에 먼저 읽는다 — 어떤 영상이든 쓰는 법(화면 채우기 cover·초점, 장면 수·길이·박자 맞춤, 전환·도형·이미지·가림막 글자의 쓰임, 숫자·그래프, 글자 크기·안전 영역)과 시안 → 허락 → 템플릿 → 영상 순서. 요소·효과 쓰임 예시 문서(usageExamples)가 딸려 오지만 고르거나 채워 쓰는 틀이 아니다. 정본은 이 도구 하나다.",
          "inputSchema": with(json!({}), json!([])), "annotations": {"readOnlyHint": true}},
+        {"name": "template_save", "description": "시안을 사람이 허락한 뒤, 그 시안대로 새로 만든 영상 문서를 템플릿으로 저장한다. 문서 글자 값 어디든 자료 자리 {{이름}}을 둔다(값 전체가 \"{{이름}}\"이면 숫자·참거짓 그대로). 같은 모양으로 반복되는 장면은 repeatScene에 그 장면 id를 주면 행(rows)마다 복제되고, 그 장면 안에서 {{_index}}(1부터)를 쓴다. sample {data, rows}(견본 자료)로 채운 문서가 검증을 통과해야 저장된다. 템플릿은 본보기가 아니라 이 시안 전용으로 만든다.",
+         "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "description": "영문·숫자·-·_"}, "description": {"type": "string"}, "document": {"type": "object", "description": "자료 자리를 둔 영상 문서"}, "repeatScene": {"type": "string"}, "sample": {"type": "object", "properties": {"data": {"type": "object"}, "rows": {"type": "array", "items": {"type": "object"}}}}, "format": {"type": "string"}}, "required": ["name", "document", "sample"]}},
+        {"name": "template_list", "description": "저장한 템플릿 목록(이름·설명·채울 자료 자리 params·repeatScene).",
+         "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": true}},
+        {"name": "template_get", "description": "템플릿 하나(문서·params·견본 자료)를 읽는다.",
+         "inputSchema": {"type": "object", "properties": {"template": {"type": "string"}}, "required": ["template"]}, "annotations": {"readOnlyHint": true}},
+        {"name": "template_fill", "description": "템플릿에 자료(data 공통 값, rows 반복 행)를 넣어 영상 문서를 만들고 검증한다(렌더 없음). 자료가 모자라면 MISSING_DATA와 빠진 이름을 낸다.",
+         "inputSchema": {"type": "object", "properties": {"template": {"type": "string"}, "data": {"type": "object"}, "rows": {"type": "array", "items": {"type": "object"}}, "format": {"type": "string"}}, "required": ["template"]}, "annotations": {"readOnlyHint": true}},
+        {"name": "template_render", "description": "템플릿에 자료를 넣어 문서를 등록하고 렌더를 제출한다 — 응답의 job_id를 render_status로 조회한다(긴 일). quality·upload는 render_submit과 같다. 끝나면 inspect_result로 검사한다.",
+         "inputSchema": {"type": "object", "properties": {"template": {"type": "string"}, "data": {"type": "object"}, "rows": {"type": "array", "items": {"type": "object"}}, "format": {"type": "string"}, "quality": {}, "upload": {"type": "object"}}, "required": ["template"]}},
         {"name": "find_trailer", "description": "[소재 도구 — 게임·영화 예고편이 필요할 때] 작품 제목으로 공식 YouTube 예고편(videoId)을 찾는다(autocastify 연동 API). 제목만 줘도 주요 제작·유통사 채널에서 찾는다 — NOT_FOUND면 makerNames(제작·유통사 영문 이름)나 channelIds를 준다. 결과의 videoId를 먼저 scout_trailer에 줘 쓸 만한 구간 후보를 본 뒤 fetch_clip에 준다(예고편 앞은 제작사 로고·검은 도입이라 in:0을 그대로 쓰지 않는다).",
          "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "season": {"type": "string"}, "makerNames": {"type": "array", "items": {"type": "string"}, "description": "제작·유통사 이름들(영상 채널 이름과 정규화해 일치, 최대 10)"}, "channelIds": {"type": "array", "items": {"type": "string"}, "description": "공식 YouTube 채널 id(UC…) 목록 — 주면 makerNames보다 우선"}, "key": {"type": "string", "description": "캐시 키 `<출처>:<작품 키>`(생략하면 제목으로 만든다)"}}, "required": ["title"]}, "annotations": {"readOnlyHint": true}},
         {"name": "scout_trailer", "description": "[소재 도구 — 예고편 소재] 예고편 한 편(videoId)의 쓸 만한 구간 후보와 건너뛸 구간(제작사 로고·등급 표시·검은 도입·끝 카드)을 잰 값(밝기·움직임·컷 밀도·소리 세기)으로 돌려주고, 후보 프레임을 모은 접촉 시트(그림 한 장, url·이미지)를 함께 준다. fetch_clip 전에 먼저 부른다 — 후보의 start·duration을 fetch_clip에 그대로 주고, 장면마다 다른 후보를 써 여러 구간을 나눠 쓴다. 영상 전체는 낮은 화질(기본 360p)로 한 번만 받아 캐시한다(같은 영상은 다시 받지 않는다). 후보는 길이 length(기본 5초)·개수 max(기본 5). source(파일·주소)를 주면 videoId 대신 그것을 훑는다. 시험 영상은 로컬 확인용이다.",
@@ -153,6 +163,11 @@ fn call(ctx: &Ctx, name: &str, a: &Value) -> ApiResult<Vec<Value>> {
         }
         "fetch_clip" => vec![text(&ops::fetch_clip(ctx, a)?)],
         "find_game_assets" => vec![text(&ops::find_game_assets(ctx, a)?)],
+        "template_save" => vec![text(&ops::template_save(ctx, a)?)],
+        "template_list" => vec![text(&ops::template_list(ctx)?)],
+        "template_get" => vec![text(&ops::template_get(ctx, a)?)],
+        "template_fill" => vec![text(&ops::template_fill(ctx, a)?)],
+        "template_render" => vec![text(&ops::template_render(ctx, a)?)],
         "create_document" => vec![text(&ops::document_create(ctx, a)?)],
         "add_version" => vec![text(&ops::document_add_version(ctx, a)?)],
         "revert_version" => vec![text(&ops::document_revert(ctx, a)?)],

@@ -17,6 +17,7 @@ mod scout;
 mod server;
 mod settings;
 mod store;
+mod template;
 mod timeline;
 mod util;
 mod validate;

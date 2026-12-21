@@ -312,6 +312,20 @@ fn route(ctx: &Arc<Ctx>, req: &Req) -> ApiResult<Resp> {
             let r = crate::editor::SendReq::from_body(&req.json()?)?;
             crate::editor::send(ctx, t, r).map(|v| Resp::Json(202, v))
         }
+        // 템플릿
+        ("POST", ["templates"]) => ops::template_save(ctx, &req.json()?).map(|v| Resp::Json(201, v)),
+        ("GET", ["templates"]) => ok(ops::template_list(ctx)),
+        ("GET", ["templates", t]) => ok(ops::template_get(ctx, &json!({"template": t}))),
+        ("POST", ["templates", t, "fills"]) => {
+            let mut b = req.json()?;
+            b["template"] = json!(t);
+            ok(ops::template_fill(ctx, &b))
+        }
+        ("POST", ["templates", t, "renders"]) => {
+            let mut b = req.json()?;
+            b["template"] = json!(t);
+            ops::template_render(ctx, &b).map(|v| Resp::Json(202, v))
+        }
         // 문서 등록·판
         ("POST", ["documents"]) => ops::document_create(ctx, &req.json()?).map(|v| Resp::Json(201, v)),
         ("GET", ["documents"]) => ok(ops::document_list(ctx)),
@@ -333,7 +347,7 @@ fn route(ctx: &Arc<Ctx>, req: &Req) -> ApiResult<Resp> {
             b["documentId"] = json!(id);
             ops::compare(ctx, &b).map(|(v, _)| Resp::Json(200, v))
         }
-        (_, ["health"] | ["describe"] | ["authoring-guide"] | ["formats"] | ["renders"] | ["renders", _] | ["documents"] | ["documents", _] | ["editor", "engine"] | ["editor", "threads"] | ["editor", "threads", _, "messages"]) => Err(ApiError::new(405, "METHOD_NOT_ALLOWED", format!("{m}는 이 경로에서 쓸 수 없다"))),
+        (_, ["health"] | ["describe"] | ["authoring-guide"] | ["formats"] | ["renders"] | ["renders", _] | ["documents"] | ["documents", _] | ["templates"] | ["templates", _] | ["editor", "engine"] | ["editor", "threads"] | ["editor", "threads", _, "messages"]) => Err(ApiError::new(405, "METHOD_NOT_ALLOWED", format!("{m}는 이 경로에서 쓸 수 없다"))),
         _ => Err(ApiError::not_found("NOT_FOUND", format!("없는 경로: {m} {}", req.path))),
     }
 }

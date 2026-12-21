@@ -385,7 +385,7 @@ fn mcp_tools_over_http() {
     let list = rpc(2, "tools/list", json!({}));
     let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     for n in ["describe_schema", "authoring_guide", "declarative_validate", "render_still", "render_submit", "render_status", "render_cancel", "inspect_result", "get_timeline", "get_settings",
-        "extract_beats", "find_trailer", "fetch_clip", "create_document", "add_version", "revert_version", "compare_frames"] {
+        "extract_beats", "find_trailer", "fetch_clip", "create_document", "add_version", "revert_version", "compare_frames", "template_save", "template_list", "template_get", "template_fill", "template_render"] {
         assert!(names.contains(&n), "도구 없음: {n}");
     }
     // 모든 도구에 설명과 입력 스키마가 있다 — AI가 설명만 읽고 쓴다.
@@ -516,7 +516,7 @@ fn inspection_treats_documented_freeze_frames_as_intended() {
     assert_eq!(an["black"], json!([]), "{an}");
 }
 
-/// 작성 안내가 돌려준 본보기 문서는 값만 바꾸면 검증을 통과하고 그대로 렌더된다 — 안내와 엔진이 어긋나지 않게 한다.
+/// 작성 안내가 돌려준 예시 문서는 자리표시를 바꾸면 검증·렌더를 통과한다 — 안내와 엔진이 어긋나지 않게 하는 회귀 시험이다(예시는 틀이 아니다).
 /// 작성 안내는 영상 종류와 무관하고, 일반·상품 소개 본보기는 값만 바꿔 검증·렌더를 통과한다(게임 전제 없음).
 #[test]
 fn authoring_guide_is_general_and_non_game_examples_render() {
@@ -525,13 +525,16 @@ fn authoring_guide_is_general_and_non_game_examples_render() {
     assert_eq!(s, 200);
     let guide = g["guide"].as_str().unwrap();
     assert!(guide.starts_with("# 영상 문서 작성 안내\n") && !guide.lines().next().unwrap().contains("게임"));
-    assert!(!g["example"].to_string().contains("게임") && g["exampleName"] == json!("general"));
-    let names: Vec<&str> = g["examples"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["general", "productIntro", "gameIntro"]);
+    // 예시는 고르거나 채워 쓰는 틀이 아니다 — 안내에 고르기·채우기 문구와 기본 예시·fill 칸이 없다.
+    assert!(g.get("example").is_none() && g.get("exampleFill").is_none() && g.get("exampleName").is_none() && g.get("examples").is_none());
+    assert!(!guide.contains("고른다") && !guide.contains("값만 바꾼다") && guide.contains("시안") && guide.contains("template_save"));
+    let ex_all = g["usageExamples"].as_array().unwrap();
+    assert_eq!(ex_all.len(), 3);
+    assert!(ex_all.iter().all(|e| e.get("fill").is_none() && e["note"].as_str().unwrap().contains("틀이 아니다")));
     let ok = Command::new("ffmpeg").args(["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=#3366ff:s=96x54,format=rgba", "-frames:v", "1"]).arg(sv.dir.join("banner.png")).status().unwrap();
     assert!(ok.success());
-    for name in ["general", "productIntro"] {
-        let ex = g["examples"].as_array().unwrap().iter().find(|e| e["name"] == name).unwrap();
+    for name in [0usize, 1] {
+        let ex = &ex_all[name];
         let mut text = ex["document"].to_string();
         for k in ["__TITLE__", "__SUBTITLE__", "__POINT_TITLE__", "__NUMBER__", "__CTA__", "__PRODUCT_NAME__"] {
             text = text.replace(k, if k == "__NUMBER__" { "$1,234.56" } else { "시험" });
@@ -556,10 +559,9 @@ fn authoring_guide_example_validates_and_renders() {
     let (s, g) = api(&sv, "GET", "/authoring-guide", None);
     assert_eq!(s, 200);
     assert!(g["guide"].as_str().unwrap().contains("cover"));
-    let ex = g["examples"].as_array().unwrap().iter().find(|e| e["name"] == "gameIntro").expect("게임 본보기");
+    let ex = &g["usageExamples"][2];
     let mut text = ex["document"].to_string();
-    let fill = ex["fill"].as_str().unwrap();
-    assert!(["__GAME_NAME__", "__CLIP_URL__", "__CLIP2_URL__", "__CLIP3_URL__", "__LOGO_URL__", "__SHOT1_URL__", "__SHOT2_URL__"].iter().all(|k| fill.contains(k) && text.contains(k)));
+    assert!(["__GAME_NAME__", "__CLIP_URL__", "__CLIP2_URL__", "__CLIP3_URL__", "__LOGO_URL__", "__SHOT1_URL__", "__SHOT2_URL__"].iter().all(|k| text.contains(k)));
     let ok = Command::new("ffmpeg").args(["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=#3366ff:s=96x54,format=rgba", "-frames:v", "1"]).arg(sv.dir.join("banner.png")).status().unwrap();
     assert!(ok.success());
     text = text.replace("__GAME_NAME__", "시험 게임").replace("__CLIP_URL__", "clip.mp4").replace("__CLIP2_URL__", "clip.mp4").replace("__CLIP3_URL__", "clip.mp4").replace("__LOGO_URL__", "banner.png").replace("__SHOT1_URL__", "banner.png").replace("__SHOT2_URL__", "banner.png");
@@ -667,7 +669,7 @@ fn find_game_assets_over_mcp_feeds_a_document_that_renders() {
     assert_eq!(reqs.lock().unwrap()[1], json!({"name": "시험 게임"}));
     // 돌아온 주소로 본보기 문서를 채워 검증·렌더한다
     let (_, g) = api(&sv, "GET", "/authoring-guide", None);
-    let g = g["examples"].as_array().unwrap().iter().find(|e| e["name"] == "gameIntro").map(|e| json!({"example": e["document"]})).unwrap();
+    let g = json!({"example": g["usageExamples"][2]["document"]});
     let text = g["example"].to_string().replace("__GAME_NAME__", "시험 게임").replace("__CLIP_URL__", "clip.mp4").replace("__CLIP2_URL__", "clip.mp4").replace("__CLIP3_URL__", "clip.mp4").replace("__LOGO_URL__", &logo).replace("__SHOT1_URL__", &s1).replace("__SHOT2_URL__", &s2);
     let mut doc: Value = serde_json::from_str(&text).unwrap();
     doc["theme"]["font"]["display"] = json!(font());
@@ -744,4 +746,51 @@ fn scout_trailer_skips_black_head_and_tail_and_picks_moving_scene() {
     let e = call(2, "scout_trailer", json!({"videoId": "abc"}));
     assert_eq!(e["isError"], json!(true));
     assert!(e["content"][0]["text"].as_str().unwrap().contains("INTEGRATION_UNREACHABLE"));
+}
+
+/// 템플릿 — 칫솔 소개: 행 5개(이름·가격·이미지)로 반복 장면을 가진 템플릿을 저장하고, 자료를 넣어 렌더한다.
+#[test]
+fn template_saves_fills_and_renders_rows() {
+    let sv = start("template", 1);
+    let ok = Command::new("ffmpeg").args(["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=#3366ff:s=96x54,format=rgba", "-frames:v", "1"]).arg(sv.dir.join("brush.png")).status().unwrap();
+    assert!(ok.success());
+    let text = |id: &str, y: i32, v: &str, size: i32| json!({"id": id, "kind": "text", "value": v, "box": {"x": 60, "y": y, "w": 200, "h": 80},
+        "style": {"font": "display", "size": size, "color": "#ffffff", "align": "center"}});
+    let template = json!({
+        "version": 1, "fps": 30, "width": 320, "height": 568,
+        "meta": {"title": "{{shop}} 칫솔", "description": "시험", "tags": ["t"]},
+        "theme": {"font": {"display": font()}},
+        "sources": {"img{{_index}}": {"kind": "image", "path": "{{img}}"}},
+        "scenes": [
+            {"id": "item", "seconds": 1, "elements": [
+                {"id": "photo", "kind": "image", "source": "img{{_index}}", "fit": "contain", "box": {"x": 60, "y": 100, "w": 200, "h": 200}},
+                text("name", 320, "{{_index}}. {{name}}", 28), text("price", 400, "{{price}}", 28)]},
+            {"id": "cta", "seconds": 1, "elements": [text("cta", 200, "{{shop}}", 28)]}
+        ]});
+    let rows: Vec<Value> = (1..=5).map(|i| json!({"name": format!("칫솔{i}"), "price": format!("{i},900원"), "img": "brush.png"})).collect();
+    let sample = json!({"data": {"shop": "칫솔몰"}, "rows": rows});
+    // 견본 없이는 저장되지 않는다.
+    let (s, _) = api(&sv, "POST", "/templates", Some(&json!({"name": "brush", "document": template, "repeatScene": "item"})));
+    assert_eq!(s, 400);
+    let (s, t) = api(&sv, "POST", "/templates", Some(&json!({"name": "brush", "document": template, "repeatScene": "item", "sample": sample})));
+    assert_eq!(s, 201, "{t}");
+    assert_eq!(t["params"], json!(["img", "name", "price", "shop"]));
+    let (_, l) = api(&sv, "GET", "/templates", None);
+    assert_eq!(l.as_array().unwrap().len(), 1);
+    // 자료가 모자라면 빠진 이름을 알린다.
+    let (s, e) = api(&sv, "POST", "/templates/brush/fills", Some(&json!({"rows": rows})));
+    assert_eq!(s, 400);
+    assert!(e["error"]["message"].as_str().unwrap().contains("shop"), "{e}");
+    let (s, f) = api(&sv, "POST", "/templates/brush/fills", Some(&sample));
+    assert_eq!(s, 200, "{f}");
+    assert_eq!(f["validation"]["ok"], json!(true), "{f}");
+    assert_eq!(f["document"]["scenes"].as_array().unwrap().len(), 6);
+    assert_eq!(f["validation"]["seconds"], json!(6.0));
+    let (s, r) = api(&sv, "POST", "/templates/brush/renders", Some(&json!({"data": sample["data"], "rows": rows, "quality": "preview"})));
+    assert_eq!(s, 202, "{r}");
+    assert_eq!(r["job_id"], r["id"]);
+    let done = wait_done(&sv, r["job_id"].as_str().unwrap());
+    assert_eq!(done["status"], "COMPLETED", "{done}");
+    let (_, insp) = api(&sv, "GET", &format!("/renders/{}/inspection", r["job_id"].as_str().unwrap()), None);
+    assert_eq!(insp["frameCountMatches"], json!(true), "{insp}");
 }

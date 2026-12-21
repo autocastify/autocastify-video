@@ -17,7 +17,7 @@ JSON 장면 문서 하나에서 방송·쇼츠 수준의 MP4(상품·서비스 �
 
 ## 2. 한계 — 엔진만으로 안 나오는 것
 
-영상의 수준은 ① 엔진 표현 ② 편집 판단(어디를 어디서 자르나 — 문서를 짓는 AI 쪽) ③ 원본 소재 화질 ④ 소리(음악·박자)의 곱이다. 합성 엔진은 ①만 맡는다. 새 CG·실사 연출은 못 만든다 — 닿는 곳은 「있는 소재(이미지·영상·글자·수치)를 잘 편집한 영상」이다. 영상 종류는 문서가 정하고 엔진은 종류를 모른다(게임 소개는 그중 한 본보기). 소리는 2판에 원본 영상 소리 트랙·박자 맞춤 컷까지(§9).
+영상의 수준은 ① 엔진 표현 ② 편집 판단(어디를 어디서 자르나 — 문서를 짓는 AI 쪽) ③ 원본 소재 화질 ④ 소리(음악·박자)의 곱이다. 합성 엔진은 ①만 맡는다. 새 CG·실사 연출은 못 만든다 — 닿는 곳은 「있는 소재(이미지·영상·글자·수치)를 잘 편집한 영상」이다. 영상 종류는 문서가 정하고 엔진은 종류를 모른다(게임 소개는 그중 한 종류일 뿐 — 영상은 요청마다 시안대로 새로 짠다, §17). 소리는 2판에 원본 영상 소리 트랙·박자 맞춤 컷까지(§9).
 
 ## 3. 입력 — 장면 문서 `VideoDoc` (JSON, v1)
 
@@ -107,7 +107,8 @@ flowchart LR
 | 결과 영상 | — | `GET /renders/:id/video`(Range 지원) | (`videoUrl`) |
 | 결과 검사 | `video inspect <mp4>` | `GET /renders/:id/inspection` | `inspect_result` |
 | 스키마·어휘·예시 | — | `GET /describe` | `describe_schema` |
-| 작성 안내·본보기 문서 | — | `GET /authoring-guide` | `authoring_guide` |
+| 작성 안내(시안 → 허락 → 템플릿 → 영상)·쓰임 예시 문서 | — | `GET /authoring-guide` | `authoring_guide` |
+| 템플릿 저장·목록·읽기·채우기·렌더 | — | `POST·GET /templates`·`GET /templates/:name`·`POST /templates/:name/fills`·`POST /templates/:name/renders` | `template_save`·`template_list`·`template_get`·`template_fill`·`template_render` |
 | 타임라인 요약 | `video timeline <doc>` | `POST /timelines`·`GET /documents/:id/timeline` | `get_timeline` |
 | 설정 전부 | `video settings <doc>`·`video formats` | `POST /settings`·`GET /documents/:id/settings`·`GET /formats` | `get_settings` |
 | 박자 뽑기 | `video beats <소재>` | `POST /beats` | `extract_beats` |
@@ -233,14 +234,14 @@ flowchart LR
 테스트(`engine/tests/cli.rs`): 새 전환 7종·flash 색·세기, 도형(사각·둥근 사각·그라데이션·선)·이미지(반투명 PNG·cover)·flash 효과·가림막 글자를 **같은 프레임 두 번이 바이트로 같은지**(해시 재현)와 **정해진 픽셀 색**으로 확인한다. 거절 문서·onBeat 지연도 확인한다. 한계(3판 시점): 가림판 가장자리는 직선이고 도형에는 그림자가 없었다 → 4판에서 해결(아래).
 
 
-## 13. 작성 안내·본보기 문서, 게임 이름만으로 예고편 찾기 (2026-12-06)
+## 13. 작성 안내, 게임 이름만으로 예고편 찾기 (2026-12-06)
 
 실측 동기(콘솔 편집기 e2e): 채팅 AI가 만든 1판이 가로 예고편을 세로 화면 가운데에 작게 얹고(`fit: contain`) 3판의 전환·도형·이미지·가림막 글자를 하나도 쓰지 않았다. 원인 하나는 `describe_schema`의 어휘가 **낡았던 것**이다 — `elementKinds`가 `["text"]`, `transitions`가 `cut·fade·flash`뿐이라 "v1 엔진은 text만 그린다"고 AI에게 말하고 있었다. 어휘를 실제(`validate.rs`)에 맞췄다.
 
-- **작성 안내는 새 도구 한 개로 낸다**: `authoring_guide`(HTTP `GET /authoring-guide`). `describe_schema`는 "무엇이 있나"(어휘·스키마), 안내는 "어떻게 쓰나"로 갈라 같은 글이 두 군데 생기지 않게 했다. 정본은 `engine/guide/authoring-guide.md`(영상 종류와 무관한 쓰는 법 — 화면 채우기·장면 길이·박자·전환·도형·숫자·그래프·글자 안전 영역)와 종류별 본보기 `general.example.json`(소재 없이 글자·숫자·그래프)·`product-intro.example.json`(이미지 5장+글자)·`game-intro.example.json`(영상 클립+로고·스크린샷, 소재 순서는 `game-footage.md`)이고 콘솔·연동 앱에 복사하지 않는다. 응답은 `guide`·`examples[{name, kind, fill, document}]`이고 `example`·`exampleFill`은 기본(general)이다. 게임 소재 동작(find_trailer·scout_trailer·fetch_clip·find_game_assets)은 「소재 도구」 중 하나로만 소개한다.
+- **작성 안내는 새 도구 한 개로 낸다**: `authoring_guide`(HTTP `GET /authoring-guide`). `describe_schema`는 "무엇이 있나"(어휘·스키마), 안내는 "어떻게 쓰나"로 갈라 같은 글이 두 군데 생기지 않게 했다. 정본은 `engine/guide/authoring-guide.md`(영상 종류와 무관한 쓰는 법 — 화면 채우기·장면 길이·박자·전환·도형·숫자·그래프·글자 안전 영역)와 쓰임 예시 문서 `general.example.json`(소재 없이 글자·숫자·그래프)·`product-intro.example.json`(이미지 5장+글자)·`game-intro.example.json`(영상 클립+로고·스크린샷, 소재 순서는 `game-footage.md`)이고 콘솔·연동 앱에 복사하지 않는다. 응답은 `guide`·`usageExamples[{name, shows, note, document}]`다(§17에서 `examples`·`fill`·기본 `example`을 없앴다 — 예시는 고르는 틀이 아니다).
 - 서버 `instructions`·`describe_schema`·`create_document` 도구 설명에 "먼저 authoring_guide를 읽는다"를 넣었다. `describe_schema` 응답 `vocabulary.authoring`도 같은 말을 한다.
 - **find_trailer**: 연동 API의 기본 조회(`makerNames`·`channelIds` 없음)는 넷플릭스 코리아 채널 한정 규칙이라 게임 제목은 NOT_FOUND다(실측). 연동 API는 건드리지 않고, 엔진이 `makerNames`를 채운다 — 호출이 주면 그것, 없으면 주요 제작·유통사 기본 목록(`DEFAULT_MAKERS`, 10개). 호출이 `channelIds`를 줄 수도 있다. 연동 API는 같은 키의 NOT_FOUND를 7일 캐시하므로 키 해시에 `makerNames`·`channelIds`를 넣어, 찾는 범위를 바꾸면 다시 찾는다. 한계: 기본 목록에 없는 제작사 게임(인디 등)은 `makerNames`를 줘야 한다(실측: Supergiant Games 지정 없이는 Hades를 못 찾음, Team Cherry 지정 시 Hollow Knight 찾음).
-- 시험: `engine/tests/http.rs::authoring_guide_example_validates_and_renders` — 안내가 돌려준 본보기를 값만 바꿔 validate 통과·렌더 완료까지 본다.
+- 시험: `engine/tests/http.rs::authoring_guide_example_validates_and_renders` — 안내가 돌려준 예시 문서가 자리표시를 바꾸면 validate 통과·렌더 완료되는지 본다(엔진과 안내가 어긋나지 않게 하는 회귀 시험이다).
 
 
 ### 4판 — 구간별 재생 속도·정지 프레임, 부드러운 가장자리, 도형 그림자 (2026-12-06)
@@ -309,3 +310,17 @@ flowchart LR
 ## 16. 편집기 화면·채팅을 엔진이 낸다 (2026-12-07)
 
 `video serve`가 편집기 웹 화면(`editor/dist`)과 채팅 반복(대화 저장·프레임 그림 첨부·모델 호출)까지 스스로 낸다 — 오토캐스티파이 없이 돈다. 구성·모델 호출 상대·환경 값은 `docs/editor.md`가 정본이다.
+
+## 17. 시안 → 허락 → 템플릿 → 영상, 템플릿 (2026-12-22)
+
+**원칙(사람 12-22)**: 영상은 AI가 요청마다 시안을 새로 만들고, 사람이 허락하면 그 시안대로 영상을 찍어 내는 템플릿을 새로 만든다. 예시 문서를 골라 값만 바꾸는 것이 아니다 — 칫솔 소개는 칫솔용으로 새로 짠다. 그전 안내(「본보기를 골라 `fill`대로 채운다」)는 이 원칙과 어긋나 없앴다: `authoring_guide`의 `examples`·`fill`·`example`·`exampleName`·`exampleFill`을 지우고 요소·효과 쓰임을 보이는 `usageExamples`(각 항목에 「고르거나 채워 쓰는 틀이 아니다」 `note`)만 남겼다. 순서는 ① 시안(장면 구성+장면마다 `render_still`) ② 사람 허락 ③ `template_save` ④ 자료를 넣어 `template_render`.
+
+**템플릿 문법**(`engine/src/template.rs`, 코드·식 없이 이름 바꿔치기와 장면 복제뿐):
+- 자료 자리: 문서 글자 값 어디든 `{{이름}}`. 값 전체가 `"{{이름}}"` 하나면 자료의 JSON 형(숫자·참거짓)이 그대로 들어간다.
+- 반복 장면: 템플릿의 `repeatScene`(장면 id) 하나를 `rows` 행마다 복제한다(장면·요소 id에 `-1`, `-2`… 가 붙는다). 그 장면 안에서 행 값과 `{{_index}}`(1부터)를 쓴다. 다른 장면·`meta`·`theme`은 공통 `data`로 채운다.
+- 행마다 다른 소재: `sources` 이름에 `{{_index}}`가 든 항목(`"img{{_index}}"`)은 행마다 하나씩 만들어진다. 요소의 `source`도 `"img{{_index}}"`로 쓴다.
+- 자료가 모자라면 `MISSING_DATA`(빠진 이름 목록), `repeatScene`이 있는데 `rows`가 없으면 `MISSING_ROWS`.
+
+**동작**: `template_save{name, document, repeatScene?, sample{data, rows}, description?, format?}`(견본으로 채운 문서가 검증을 통과해야 저장, 같은 이름은 덮어쓴다, 저장 위치 `<데이터>/templates/<name>.json`) · `template_list` · `template_get` · `template_fill{template, data, rows}`(채워 검증만) · `template_render{template, data, rows, quality?, upload?}`(문서를 등록하고 렌더 제출, 응답 `job_id` = 렌더 작업 id → `render_status`·`inspect_result`; 자동화 흐름의 app_call로 부르는 긴 일 꼴). 하이브 앱 쓰기 동작에 `template_save`·`template_fill`·`template_render`를 올렸다(`hive-app.json`).
+
+시험: `engine/src/template.rs` 단위 2건, `engine/tests/http.rs::template_saves_fills_and_renders_rows`(상품 5행 → 저장 → 모자란 자료 거절 → 채워 검증 6장면 → 렌더 COMPLETED·`frameCountMatches`).

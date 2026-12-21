@@ -81,3 +81,7 @@ curl -s -o out.mp4 http://127.0.0.1:3500/video/apis/renders/<id>/video
 ```
 
 `document` 대신 `documentId`(+`version`)로 등록한 문서의 판을 가리킬 수 있다. 전체 경로·MCP 도구 목록은 설계 §6.
+
+## 영상 만드는 순서와 템플릿
+
+영상은 요청마다 새로 짠다 — 시안(장면 구성+장면마다 `render_still`) → 사람 허락 → 그 시안대로 템플릿(`template_save`) → 자료를 넣어 영상(`template_render`). `authoring_guide`의 `usageExamples`는 요소·효과 쓰임 예시일 뿐 고르거나 채워 쓰는 틀이 아니다. 템플릿 문법(`{{이름}}`·`repeatScene`·`{{_index}}`)은 설계 §17.
