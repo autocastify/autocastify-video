@@ -32,13 +32,15 @@ fn tools() -> Value {
          "inputSchema": with(json!({"format": {"type": "string", "description": "document에 width·height·fps가 없을 때 채울 규격 이름: shorts-vertical|landscape|square"}}), json!([])), "annotations": {"readOnlyHint": true}},
         {"name": "render_still", "description": "영상의 한 시각(at, 초)을 PNG 한 장으로 그리고 그 시각에 보이는 요소별 화면 위치·크기(elements: id=<장면id>/<요소id>, x·y·w·h = 그 시각 실제 그려진 자리(모션·글자 폭 반영), box = 문서 원래 박스, drawn)를 낸다. 결과 확인용. 이미지가 함께 온다.",
          "inputSchema": with(json!({"at": {"type": "number", "description": "초"}}), json!(["at"])), "annotations": {"readOnlyHint": true}},
-        {"name": "render_submit", "description": "렌더를 큐에 제출한다(검증을 통과해야 한다 — 문제는 오류 details). 응답의 id를 render_status로 조회한다. quality는 'preview'|'standard'(기본)|'high' 또는 {name, x264Preset, crf}. upload {bucket, objectKey}를 주면 끝난 MP4를 autocastify 파일 저장소에 올려 result.file{id, contentUrl, url}로 준다(버킷은 미리 있어야 한다). 올리지 않아도 끝나면 result.file.path에 이 PC의 MP4 절대 경로가 있다. 문서의 meta(제목·설명·태그)는 렌더에 쓰이지 않는다.",
+        {"name": "render_submit", "description": "렌더를 큐에 제출한다(검증을 통과해야 한다 — 문제는 오류 details). 응답의 id(job_id도 같은 값)를 render_status로 조회한다. quality는 'preview'|'standard'(기본)|'high' 또는 {name, x264Preset, crf}. upload {bucket, objectKey}를 주면 끝난 MP4를 autocastify 파일 저장소에 올려 result.file{id, contentUrl, url}로 준다(버킷은 미리 있어야 한다). 올리지 않아도 끝나면 result.file.path에 이 PC의 MP4 절대 경로가 있다. 문서의 meta(제목·설명·태그)는 렌더에 쓰이지 않는다.",
          "inputSchema": with(json!({
             "quality": {"description": "화질 단계 이름 또는 {name, x264Preset, crf} 객체. 기본 standard(veryfast, crf 16)", "oneOf": [{"type": "string", "enum": ["preview", "standard", "high"]}, {"type": "object"}]},
             "upload": {"type": "object", "description": "결과를 파일 저장소에 올린다", "properties": {"bucket": {"type": "string"}, "objectKey": {"type": "string"}}, "required": ["bucket", "objectKey"]},
             "sourceRunId": {"type": "string"}, "sourceStep": {"type": "string"}}), json!([]))},
         {"name": "render_status", "description": "렌더 작업 하나의 상태(QUEUED·RENDERING·COMPLETED·FAILED·CANCELLED)·progress(0~1)·오류를 본다. COMPLETED면 videoUrl(REST 서버 기준 경로)과 result(렌더 시간·박자·파일)가 있다. 끝난 MP4의 이 PC 절대 경로는 result.file.path(크기 result.file.bytes) — 로컬 파일을 받는 다른 도구(영상 올리기 등)에 그대로 넘긴다. 파일은 엔진이 지우지 않는다(데이터 폴더 `renders/`).",
          "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}, "annotations": {"readOnlyHint": true}},
+        {"name": "job_status", "description": "렌더 작업을 여러 도구가 함께 쓰는 작업 조회 꼴로 본다 — {job_id, state(queued·running·done·failed·cancelled), progress(0~1), error?{cause,message}, result?}. 내용은 render_status와 같은 작업이고, done이면 result.file.path에 끝난 MP4의 이 PC 절대 경로가 있다.",
+         "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}, "annotations": {"readOnlyHint": true}},
         {"name": "render_list", "description": "렌더 작업 목록(최근 것이 앞). status로 거른다.",
          "inputSchema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["QUEUED", "RENDERING", "COMPLETED", "FAILED", "CANCELLED"]}}}, "annotations": {"readOnlyHint": true}},
         {"name": "render_cancel", "description": "대기·진행 중인 작업만 취소한다. 끝난 작업의 결과는 지우지 않는다.",
@@ -146,7 +148,12 @@ fn call(ctx: &Ctx, name: &str, a: &Value) -> ApiResult<Vec<Value>> {
             c.extend(image(&path));
             c
         }
-        "render_submit" => vec![text(&ops::submit_render(ctx, a)?)],
+        "render_submit" => {
+            let mut job = ops::submit_render(ctx, a)?;
+            job["job_id"] = job["id"].clone();
+            vec![text(&job)]
+        }
+        "job_status" => vec![text(&ops::job_status(ctx, a)?)],
         "render_status" => vec![text(&ctx.jobs.get(&id(a))?)],
         "render_list" => vec![text(&ctx.jobs.list(a.get("status").and_then(|v| v.as_str())))],
         "render_cancel" => vec![text(&ctx.jobs.cancel(&id(a))?)],

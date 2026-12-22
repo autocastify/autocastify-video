@@ -407,7 +407,7 @@ fn mcp_tools_over_http() {
     assert!(init["result"]["instructions"].as_str().unwrap().contains("describe_schema"));
     let list = rpc(2, "tools/list", json!({}));
     let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    for n in ["describe_schema", "authoring_guide", "declarative_validate", "render_still", "render_submit", "render_status", "render_cancel", "inspect_result", "get_timeline", "get_settings",
+    for n in ["describe_schema", "authoring_guide", "declarative_validate", "render_still", "render_submit", "render_status", "job_status", "render_cancel", "inspect_result", "get_timeline", "get_settings",
         "extract_beats", "find_trailer", "fetch_clip", "create_document", "add_version", "revert_version", "compare_frames", "template_save", "template_list", "template_get", "template_fill", "template_render"] {
         assert!(names.contains(&n), "도구 없음: {n}");
     }
@@ -434,10 +434,16 @@ fn mcp_tools_over_http() {
     let e = call(6, "render_status", json!({"id": "nope"}));
     assert_eq!(e["isError"], json!(true));
     assert!(e["content"][0]["text"].as_str().unwrap().contains("RENDER_NOT_FOUND"));
+    let job_tool = list["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == json!("job_status")).unwrap();
+    assert_eq!(job_tool["annotations"]["readOnlyHint"], json!(true));
+    let e = call(12, "job_status", json!({"job_id": "nope"}));
+    assert_eq!(e["isError"], json!(true));
+    assert!(e["content"][0]["text"].as_str().unwrap().contains("RENDER_NOT_FOUND"));
     // 제출 → 조회까지 MCP만으로.
     let sub = call(7, "render_submit", json!({"document": doc("MCP", 1.0), "quality": "preview"}));
     let job: Value = serde_json::from_str(sub["content"][0]["text"].as_str().unwrap()).unwrap();
     let id = job["id"].as_str().unwrap();
+    assert_eq!(job["job_id"], job["id"]);
     let t0 = Instant::now();
     loop {
         let s = call(8, "render_status", json!({"id": id}));
@@ -446,6 +452,10 @@ fn mcp_tools_over_http() {
             assert!(j["videoUrl"].as_str().unwrap().ends_with("/video"));
             let p = j["result"]["file"]["path"].as_str().expect("MCP render_status의 result.file.path");
             assert!(std::path::Path::new(p).is_absolute() && std::fs::metadata(p).unwrap().len() > 1000, "{j}");
+            let s = call(13, "job_status", json!({"job_id": id}));
+            let v: Value = serde_json::from_str(s["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!((v["state"].as_str(), v["job_id"].as_str()), (Some("done"), Some(id)), "{v}");
+            assert_eq!(v["result"]["file"]["path"], json!(p));
             break;
         }
         assert_ne!(j["status"], json!("FAILED"), "{j}");

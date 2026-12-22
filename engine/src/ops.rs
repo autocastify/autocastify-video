@@ -391,6 +391,32 @@ pub fn template_fill(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
     Ok(json!({"template": t["name"], "document": filled, "validation": check}))
 }
 
+/// 렌더 작업을 공통 작업 조회 꼴로 낸다. 모르는 id의 오류는 render_status와 같다.
+pub fn job_status(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
+    let job = ctx.jobs.get(a.get("job_id").and_then(|v| v.as_str()).unwrap_or(""))?;
+    Ok(job_view(&job))
+}
+
+/// render_status의 작업 모양 → `{job_id, state, progress, error?, result?}`.
+fn job_view(job: &Value) -> Value {
+    let state = match job["status"].as_str() {
+        Some("QUEUED") => "queued",
+        Some("RENDERING") => "running",
+        Some("COMPLETED") => "done",
+        Some("CANCELLED") => "cancelled",
+        _ => "failed",
+    };
+    let mut v = json!({"job_id": job["id"], "state": state, "progress": job["progress"]});
+    if state == "failed" {
+        let message = job["error"].as_str().unwrap_or("렌더가 실패했다");
+        v["error"] = json!({"cause": "RENDER_FAILED", "message": message});
+    }
+    if !job["result"].is_null() {
+        v["result"] = job["result"].clone();
+    }
+    v
+}
+
 /// 템플릿 + 자료로 문서를 채워 등록하고 렌더를 제출한다. 긴 일이라 `job_id`로 render_status를 부른다.
 pub fn template_render(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
     let t = ctx.templates.get(need(a, "template")?)?;
@@ -608,4 +634,23 @@ pub fn describe() -> Value {
             "usedWith": "format(\"shorts-vertical\")를 create_document에 주면 width·height·fps를 채운다"
         },
     })
+}
+
+#[cfg(test)]
+mod job_view_tests {
+    use super::*;
+
+    #[test]
+    fn job_view_maps_five_states() {
+        for (status, state) in [("QUEUED", "queued"), ("RENDERING", "running"), ("COMPLETED", "done"), ("FAILED", "failed"), ("CANCELLED", "cancelled")] {
+            let v = job_view(&json!({"id": "a1", "status": status, "progress": 0.5, "error": null, "result": null}));
+            assert_eq!((v["job_id"].as_str(), v["state"].as_str()), (Some("a1"), Some(state)));
+            assert_eq!(v.get("error").is_some(), status == "FAILED");
+            assert!(v.get("result").is_none());
+        }
+        let v = job_view(&json!({"id": "a1", "status": "FAILED", "error": "ffmpeg 종료 1"}));
+        assert_eq!(v["error"], json!({"cause": "RENDER_FAILED", "message": "ffmpeg 종료 1"}));
+        let v = job_view(&json!({"id": "a1", "status": "COMPLETED", "result": {"file": {"path": "/x.mp4"}}}));
+        assert_eq!(v["result"]["file"]["path"], json!("/x.mp4"));
+    }
 }
