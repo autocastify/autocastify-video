@@ -155,7 +155,7 @@ impl Jobs {
                 updated_at: v["updatedAt"].as_str().unwrap_or_default().into(),
                 document_id: v["documentId"].as_str().map(String::from),
                 version: v["version"].as_u64().map(|x| x as u32),
-                quality: Quality::from_json(v.get("quality")).unwrap_or_default(),
+                quality: Quality::from_stored(&v["quality"]).unwrap_or_default(),
                 upload: v["upload"]["bucket"].as_str().zip(v["upload"]["objectKey"].as_str()).map(|(b, k)| Upload { bucket: b.into(), object_key: k.into() }),
                 target: v["target"].as_str().map(String::from),
                 remote,

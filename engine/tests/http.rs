@@ -831,3 +831,43 @@ fn template_saves_fills_and_renders_rows() {
     let (_, insp) = api(&sv, "GET", &format!("/renders/{}/inspection", r["job_id"].as_str().unwrap()), None);
     assert_eq!(insp["frameCountMatches"], json!(true), "{insp}");
 }
+
+#[test]
+fn finished_render_quality_survives_restart() {
+    let name = "quality-restart";
+    let sv = start(name, 1);
+    let cases = [
+        (json!("preview"), json!({"name": "preview", "x264Preset": "ultrafast", "crf": 28})),
+        (json!("standard"), json!({"name": "standard", "x264Preset": "veryfast", "crf": 16})),
+        (json!("high"), json!({"name": "high", "x264Preset": "slow", "crf": 12})),
+        (json!({"x264Preset": "slow", "crf": 20}), json!({"name": "custom", "x264Preset": "slow", "crf": 20})),
+    ];
+    let ids: Vec<String> = cases
+        .iter()
+        .map(|(asked, want)| {
+            let (s, v) = api(&sv, "POST", "/renders", Some(&json!({"document": doc("화질", 1.0), "quality": asked})));
+            assert_eq!(s, 202, "{v}");
+            let id = v["id"].as_str().unwrap().to_string();
+            let done = wait_done(&sv, &id);
+            assert_eq!(done["status"], json!("COMPLETED"), "{done}");
+            assert_eq!(&done["quality"], want);
+            id
+        })
+        .collect();
+    // quality 칸이 없던 때의 기록.
+    let records = sv.dir.join("data/renders");
+    let mut old: Value = serde_json::from_slice(&std::fs::read(records.join(format!("{}.json", ids[0]))).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("quality");
+    old["id"] = json!("old-record");
+    std::fs::write(records.join("old-record.json"), old.to_string()).unwrap();
+    drop(sv);
+
+    let sv = start(name, 1);
+    for (id, (_, want)) in ids.iter().zip(&cases) {
+        let (s, v) = api(&sv, "GET", &format!("/renders/{id}"), None);
+        assert_eq!(s, 200, "{v}");
+        assert_eq!(&v["quality"], want);
+    }
+    let (_, old) = api(&sv, "GET", "/renders/old-record", None);
+    assert_eq!(old["quality"], cases[1].1);
+}

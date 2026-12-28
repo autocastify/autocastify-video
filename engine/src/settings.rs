@@ -71,6 +71,15 @@ impl Quality {
         }
     }
 
+    /// 저장해 둔 `to_json` 값을 적힌 그대로 읽는다 — 요청 해석(`from_json`)과 달리 직접 값이 있어도 이름을 바꾸지 않는다. 세 칸이 다 없으면 None.
+    pub fn from_stored(v: &Value) -> Option<Quality> {
+        Some(Quality {
+            name: v["name"].as_str()?.into(),
+            x264_preset: v["x264Preset"].as_str()?.into(),
+            crf: v["crf"].as_u64()?.try_into().ok()?,
+        })
+    }
+
     /// GPU(h264_nvenc)의 단계 — x264 preset이 느릴수록 높은 단계.
     pub fn nvenc_preset(&self) -> &'static str {
         match self.x264_preset.as_str() {
