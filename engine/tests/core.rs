@@ -239,19 +239,23 @@ fn 판이_다르거나_결과_해시가_다르면_실패한다() {
     let liar = python(
         &d,
         "liar.py",
-        r#"import json, sys
+        r#"import json, os, sys
+size = os.path.getsize(sys.argv[0]) + int(sys.argv[1])
 for line in sys.stdin:
     m = json.loads(line)
     if m["type"] == "hello":
         print(json.dumps({"type": "ready", "protocol": m["protocol"], "version": m["version"]}), flush=True)
     elif "doc" in m:
-        f = {"sha256": "0" * 64, "bytes": 4, "path": sys.argv[0]}
+        f = {"sha256": "0" * 64, "bytes": size, "path": sys.argv[0]}
         print(json.dumps({"type": "done", "job": m["job"], "files": [f], "result": {}}), flush=True)
 "#,
     );
-    let sv = start(&d, "liar", Some(json!(["python3", liar])));
-    let v = wait_done(&sv, &submit(&sv, json!({"document": doc("clip.mp4", 1.0)})));
-    assert!(v["status"] == "FAILED" && v["error"].as_str().unwrap().contains("해시"), "{v}");
+    // 크기가 틀린 것과, 크기는 맞고 해시만 틀린 것을 따로 본다.
+    for (data, off) in [("size", "1"), ("hash", "0")] {
+        let sv = start(&d, data, Some(json!(["python3", liar, off])));
+        let v = wait_done(&sv, &submit(&sv, json!({"document": doc("clip.mp4", 1.0)})));
+        assert!(v["status"] == "FAILED" && v["error"].as_str().unwrap().contains("해시"), "{data}: {v}");
+    }
 }
 
 /// `video core`에 줄을 넣고 답(진행 제외)을 모은다.
