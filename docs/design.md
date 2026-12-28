@@ -71,7 +71,7 @@ flowchart LR
   comp --- backend{{"그리기 뒷단<br>cpu(기본) · gpu(선택)"}}
 ```
 
-- **디코드·인코드는 ffmpeg 프로세스와 rawvideo 파이프**로 한다(코덱 구현을 만들지 않는다). 디코드는 소재마다 `-ss`+프레임 정확 구간 요청, 인코드는 `libx264`(CPU) 기본, GPU 연결 뒤 `h264_nvenc`를 옵션으로.
+- **디코드·인코드는 ffmpeg 프로세스와 rawvideo 파이프**로 한다(코덱 구현을 만들지 않는다). 디코드는 소재마다 `-ss`+프레임 정확 구간 요청, 인코드는 `libx264`(CPU)다. GPU(`h264_nvenc`) 인코드의 설계는 §18.
 - 합성기는 프레임 하나를 RGBA 버퍼에 그린다. 순서: 배경 클립(fit·줌·흔들림) → 색 보정 → 요소(레이어 순) → 전환(앞뒤 장면 혼합) → 플래시.
 - 모션은 프레임 번호 → 값의 순수 함수(프리셋 곡선). 같은 프레임은 언제나 같은 값이다.
 - 글자 조판: 한글 포함 서체 파일을 엔진이 직접 읽어 글리프를 윤곽선으로 그린다(시스템 폰트에 기대지 않는다 — 서체 파일은 문서의 `theme.font`나 저장소 `assets/fonts/`).
@@ -327,3 +327,32 @@ flowchart LR
 **동작**: `template_save{name, document, repeatScene?, sample{data, rows}, description?, format?}`(견본으로 채운 문서가 검증을 통과해야 저장, 같은 이름은 덮어쓴다, 저장 위치 `<데이터>/templates/<name>.json`) · `template_list` · `template_get` · `template_fill{template, data, rows}`(채워 검증만) · `template_render{template, data, rows, quality?, upload?}`(문서를 등록하고 렌더 제출, 응답 `job_id` = 렌더 작업 id → `render_status`·`inspect_result`; 자동화 흐름의 app_call로 부르는 긴 일 꼴).
 
 시험: `engine/src/template.rs` 단위 2건, `engine/tests/http.rs::template_saves_fills_and_renders_rows`(상품 5행 → 저장 → 모자란 자료 거절 → 채워 검증 6장면 → 렌더 COMPLETED·`frameCountMatches`).
+
+## 18. GPU 인코딩 — 되는 기계에서만 쓰고 결과에 적는다 (2026-12-28, 설계 — 구현 전)
+
+**원칙**: 같은 문서는 GPU가 있든 없든 끝까지 렌더된다. 엔진이 뜬 기계에서 GPU가 실제로 되는지 스스로 재서 쓰고, 무엇으로 돌았는지 결과에 적는다. 사람이 켜고 끄는 칸(화면·HTTP·MCP·문서 필드)은 만들지 않는다.
+
+**범위**: 첫 판은 인코드만(`h264_nvenc`). 그리기를 GPU로 옮길지는 단계별 시간을 잰 뒤 따로 정한다. WSL에는 NVIDIA Vulkan 드라이버 파일이 없을 수 있어 `wgpu`가 GPU를 잡는다고 가정하지 않는다.
+
+**되는지 재기**
+- 장치 파일·라이브러리·인코더 목록에 있다는 것은 되는 증거가 아니다. 검은 화면이 아닌 1080x1920 프레임 몇 장을 `h264_nvenc`로 실제 인코드해 종료 코드 0과 프레임 수가 맞을 때만 「된다」다. 제한 시간을 두고, 넘으면 「안 된다」다.
+- 프로세스마다 한 번 재고 기억한다. `serve`·`mcp`는 뜰 때 뒤에서 재고, CLI는 첫 렌더 때 잰다. 재는 일이 실패해도 렌더는 실패하지 않는다.
+- 인코드에 쓸 ffmpeg는 `PATH`에 있는 `ffmpeg`들을 순서대로, 그다음 `/usr/bin/ffmpeg`를 재서 처음 되는 것이다. 먼저 잡히는 것이 NVENC 없는 정적 빌드인 기계가 있다. 디코드·검사·CPU 인코드는 지금처럼 `PATH`의 첫 `ffmpeg`를 쓴다.
+
+**화질**: `quality`의 이름과 값(`x264Preset`·`crf`)은 바꾸지 않는다. GPU에서는 엔진이 NVENC의 단계와 `cq`로 옮긴다. 옮긴 값은 같은 원본 프레임에 견준 SSIM이 CPU 결과보다 0.005 넘게 낮지 않도록 재서 정한다.
+
+**도중 실패**: GPU 인코드가 도중에 죽으면 처음부터 CPU로 한 번 다시 렌더한다. 진행률은 0부터 다시 센다. 취소는 실패가 아니므로 다시 하지 않는다. 입력 오류처럼 CPU에서도 나는 실패는 CPU 쪽 오류로 끝난다.
+
+**결과에 남는 것** — CLI `render` 출력과 렌더 작업 `result`에 같은 꼴로 싣는다. 이미 있는 필드는 그대로다.
+
+```jsonc
+"encode": { "device": "gpu", "encoder": "h264_nvenc", "fallbackReason": null },   // CPU면 "cpu"·"libx264", 되돌아왔으면 까닭 한 줄
+"timings": { "decodeSeconds": 0, "drawSeconds": 0, "encodeSeconds": 0 }
+```
+
+- 디코드·그리기·인코드는 파이프로 겹쳐 돈다. `timings`는 렌더 순환이 각 단계에서 **기다린** 시간이다(디코드 = 프레임 읽기, 그리기 = 합성·전환, 인코드 = 파이프 쓰기 + 마지막 마감). 합이 `renderSeconds`에 가깝다.
+- 편집기 화면은 미리보기 렌더가 끝나면 상단 칩 줄에 「GPU 12초」·「CPU 31초」처럼 보인다.
+
+**시험·계측용 고정**: 환경 값 `VIDEO_FORCE_CPU=1`이면 재지 않고 CPU로 돈다. 같은 기계에서 두 결과를 견주려는 것이고 화면·API에는 내지 않는다.
+
+**기본값**: 같은 문서로 재서 GPU가 빠르지 않은 화질 단계는 CPU를 기본으로 두고, 잰 수치를 이 절에 적는다.
