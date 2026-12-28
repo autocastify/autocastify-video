@@ -32,9 +32,9 @@ fn tools() -> Value {
          "inputSchema": with(json!({"format": {"type": "string", "description": "document에 width·height·fps가 없을 때 채울 규격 이름: shorts-vertical|landscape|square"}}), json!([])), "annotations": {"readOnlyHint": true}},
         {"name": "render_still", "description": "영상의 한 시각(at, 초)을 PNG 한 장으로 그리고 그 시각에 보이는 요소별 화면 위치·크기(elements: id=<장면id>/<요소id>, x·y·w·h = 그 시각 실제 그려진 자리(모션·글자 폭 반영), box = 문서 원래 박스, drawn)를 낸다. 결과 확인용. 이미지가 함께 온다.",
          "inputSchema": with(json!({"at": {"type": "number", "description": "초"}}), json!(["at"])), "annotations": {"readOnlyHint": true}},
-        {"name": "render_submit", "description": "렌더를 큐에 제출한다(검증을 통과해야 한다 — 문제는 오류 details). 응답의 id(job_id도 같은 값)를 render_status로 조회한다. quality는 'preview'|'standard'(기본)|'high' 또는 {name, x264Preset, crf}. upload {bucket, objectKey}를 주면 끝난 MP4를 autocastify 파일 저장소에 올려 result.file{id, contentUrl, url}로 준다(버킷은 미리 있어야 한다). 올리지 않아도 끝나면 result.file.path에 이 PC의 MP4 절대 경로가 있다. 문서의 meta(제목·설명·태그)는 렌더에 쓰이지 않는다.",
+        {"name": "render_submit", "description": "렌더를 큐에 제출한다(검증을 통과해야 한다 — 문제는 오류 details). 응답의 id(job_id도 같은 값)를 render_status로 조회한다. quality는 'preview'|'standard'(기본)|'high' 또는 {name, x264Preset, crf}. upload {bucket, objectKey}를 주면 끝난 MP4를 autocastify 파일 저장소에 올려 result.file{id, contentUrl, url}로 준다(버킷은 미리 있어야 한다). 올리지 않아도 끝나면 result.file.path에 이 PC의 MP4 절대 경로가 있다. 문서의 meta(제목·설명·태그)는 렌더에 쓰이지 않는다. 코어를 따로 두고 잇는 환경이면 target(영문·숫자·._- 64자까지)으로 어느 코어에서 렌더할지 고른다 — 아니면 주지 않는다.",
          "inputSchema": with(json!({
-            "quality": {"description": "화질 단계 이름 또는 {name, x264Preset, crf} 객체. 기본 standard(veryfast, crf 16)", "oneOf": [{"type": "string", "enum": ["preview", "standard", "high"]}, {"type": "object"}]},
+            "target": {"type": "string"}, "quality": {"description": "화질 단계 이름 또는 {name, x264Preset, crf} 객체. 기본 standard(veryfast, crf 16)", "oneOf": [{"type": "string", "enum": ["preview", "standard", "high"]}, {"type": "object"}]},
             "upload": {"type": "object", "description": "결과를 파일 저장소에 올린다", "properties": {"bucket": {"type": "string"}, "objectKey": {"type": "string"}}, "required": ["bucket", "objectKey"]},
             "sourceRunId": {"type": "string"}, "sourceStep": {"type": "string"}}), json!([]))},
         {"name": "render_status", "description": "렌더 작업 하나의 상태(QUEUED·RENDERING·COMPLETED·FAILED·CANCELLED)·progress(0~1)·오류를 본다. COMPLETED면 videoUrl(REST 서버 기준 경로)과 result(렌더 시간·박자·파일)가 있다. 끝난 MP4의 이 PC 절대 경로는 result.file.path(크기 result.file.bytes) — 로컬 파일을 받는 다른 도구(영상 올리기 등)에 그대로 넘긴다. 파일은 엔진이 지우지 않는다(데이터 폴더 `renders/`). result.encode{device: gpu|cpu, encoder, fallbackReason}는 무엇으로 인코드했는지, result.timings{decodeSeconds, drawSeconds, encodeSeconds}는 단계별로 기다린 시간이다.",
@@ -63,8 +63,8 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"template": {"type": "string"}}, "required": ["template"]}, "annotations": {"readOnlyHint": true}},
         {"name": "template_fill", "description": "템플릿에 자료(data 공통 값, rows 반복 행)를 넣어 영상 문서를 만들고 검증한다(렌더 없음). 자료가 모자라면 MISSING_DATA와 빠진 이름을 낸다.",
          "inputSchema": {"type": "object", "properties": {"template": {"type": "string"}, "data": {"type": "object"}, "rows": {"type": "array", "items": {"type": "object"}}, "format": {"type": "string"}}, "required": ["template"]}, "annotations": {"readOnlyHint": true}},
-        {"name": "template_render", "description": "템플릿에 자료를 넣어 문서를 등록하고 렌더를 제출한다 — 응답의 job_id를 render_status로 조회한다(긴 일 — 끝난 MP4의 경로는 render_status COMPLETED의 result.file.path). quality·upload는 render_submit과 같다. 끝나면 inspect_result로 검사한다.",
-         "inputSchema": {"type": "object", "properties": {"template": {"type": "string"}, "data": {"type": "object"}, "rows": {"type": "array", "items": {"type": "object"}}, "format": {"type": "string"}, "quality": {}, "upload": {"type": "object"}}, "required": ["template"]}},
+        {"name": "template_render", "description": "템플릿에 자료를 넣어 문서를 등록하고 렌더를 제출한다 — 응답의 job_id를 render_status로 조회한다(긴 일 — 끝난 MP4의 경로는 render_status COMPLETED의 result.file.path). quality·upload는 render_submit과 같다. 끝나면 inspect_result로 검사한다. 코어를 따로 두고 잇는 환경이면 target(영문·숫자·._- 64자까지)으로 어느 코어에서 렌더할지 고른다 — 아니면 주지 않는다.",
+         "inputSchema": {"type": "object", "properties": {"template": {"type": "string"}, "data": {"type": "object"}, "rows": {"type": "array", "items": {"type": "object"}}, "format": {"type": "string"}, "target": {"type": "string"}, "quality": {}, "upload": {"type": "object"}}, "required": ["template"]}},
         {"name": "find_trailer", "description": "[소재 도구 — 게임·영화 예고편이 필요할 때] 작품 제목으로 공식 YouTube 예고편(videoId)을 찾는다(autocastify 연동 API). 제목만 줘도 주요 제작·유통사 채널에서 찾는다 — NOT_FOUND면 makerNames(제작·유통사 영문 이름)나 channelIds를 준다. 결과의 videoId를 먼저 scout_trailer에 줘 쓸 만한 구간 후보를 본 뒤 fetch_clip에 준다(예고편 앞은 제작사 로고·검은 도입이라 in:0을 그대로 쓰지 않는다).",
          "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "season": {"type": "string"}, "makerNames": {"type": "array", "items": {"type": "string"}, "description": "제작·유통사 이름들(영상 채널 이름과 정규화해 일치, 최대 10)"}, "channelIds": {"type": "array", "items": {"type": "string"}, "description": "공식 YouTube 채널 id(UC…) 목록 — 주면 makerNames보다 우선"}, "key": {"type": "string", "description": "캐시 키 `<출처>:<작품 키>`(생략하면 제목으로 만든다)"}}, "required": ["title"]}, "annotations": {"readOnlyHint": true}},
         {"name": "scout_trailer", "description": "[소재 도구 — 예고편 소재] 예고편 한 편(videoId)의 쓸 만한 구간 후보와 건너뛸 구간(제작사 로고·등급 표시·검은 도입·끝 카드)을 잰 값(밝기·움직임·컷 밀도·소리 세기)으로 돌려주고, 후보 프레임을 모은 접촉 시트(그림 한 장, url·이미지)를 함께 준다. fetch_clip 전에 먼저 부른다 — 후보의 start·duration을 fetch_clip에 그대로 주고, 장면마다 다른 후보를 써 여러 구간을 나눠 쓴다. 영상 전체는 낮은 화질(기본 360p)로 한 번만 받아 캐시한다(같은 영상은 다시 받지 않는다). 후보는 길이 length(기본 5초)·개수 max(기본 5). source(파일·주소)를 주면 videoId 대신 그것을 훑는다. 시험 영상은 로컬 확인용이다.",
@@ -160,7 +160,7 @@ fn call(ctx: &Ctx, name: &str, a: &Value) -> ApiResult<Vec<Value>> {
         "inspect_result" => vec![text(&ops::inspect_render(ctx, &id(a))?)],
         "get_timeline" => vec![text(&ops::timeline_of(ctx, a)?)],
         "get_settings" => vec![text(&ops::settings_of(ctx, a)?)],
-        "extract_beats" => vec![text(&ops::beats(a)?)],
+        "extract_beats" => vec![text(&ops::beats(ctx, a)?)],
         "find_trailer" => vec![text(&ops::find_trailer(ctx, a)?)],
         "scout_trailer" => {
             let (v, png) = ops::scout_trailer(ctx, a)?;
@@ -223,7 +223,9 @@ pub fn handle(ctx: &Ctx, msg: &Value) -> Option<Value> {
 /// 표준입출력 MCP — 줄마다 JSON-RPC 한 개.
 pub fn stdio(ctx: &Ctx) -> anyhow::Result<()> {
     use std::io::{BufRead, Write};
-    crate::media::warm_device();
+    if ctx.engine.is_local() {
+        crate::media::warm_device();
+    }
     let out = std::io::stdout();
     for line in std::io::stdin().lock().lines() {
         let line = line?;

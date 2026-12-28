@@ -1,9 +1,12 @@
-//! video CLI — validate · frame · render · inspect · beats · scout · timeline · settings · formats · serve · mcp. 출력은 JSON 한 덩어리(AI가 읽는다).
+//! video CLI — validate · frame · render · inspect · beats · scout · timeline · settings · formats · files · serve · mcp · core. 출력은 JSON 한 덩어리(AI가 읽는다).
 mod beat;
+mod core;
+mod core_client;
 mod doc;
 mod editor;
 mod editor_frames;
 mod editor_model;
+mod files;
 mod httpc;
 mod jobs;
 mod mcp;
@@ -41,7 +44,7 @@ fn load(path: &str) -> Result<(doc::VideoDoc, PathBuf)> {
 /// 읽고 → 박자를 풀고 → 검증한다. 문제는 JSON 목록으로 내고 종료 코드 2.
 fn checked(path: &str) -> Result<(doc::VideoDoc, PathBuf, resolve::BeatReport)> {
     let (d, base) = load(path)?;
-    match resolve::prepare(d, &base) {
+    match resolve::prepare(d, &base, &beat::detect) {
         Ok((d, rep)) => Ok((d, base, rep)),
         Err(probs) => {
             let list: Vec<_> = probs.iter().map(|p| serde_json::json!({"path": p.path, "message": p.message})).collect();
@@ -86,6 +89,21 @@ fn main() -> Result<()> {
             report.add_to(&mut result);
             println!("{result}");
         }
+        "files" => {
+            // video files <문서>: 그릴 때 쓰는 소재·서체의 {sha256, bytes, path} 목록.
+            let (d, base, _) = checked(args.get(1).context("문서 경로가 필요하다")?)?;
+            let (_, list) = files::pack(&d, &base, &files::Hashes::new(None))?;
+            println!("{}", serde_json::json!({"ok": true, "files": list}));
+        }
+        "core" => match arg(&args, "--job") {
+            // video core [--job <폴더>]: 그리는 쪽만 — 표준 입출력의 JSON 줄, 또는 일 폴더의 렌더 하나(docs/design.md §19).
+            Some(dir) => {
+                if !core::run_job(Path::new(&dir))? {
+                    std::process::exit(1);
+                }
+            }
+            None => core::serve()?,
+        },
         "inspect" => {
             let v = media::inspect(args.get(1).context("mp4 경로가 필요하다")?)?;
             println!("{v}");
@@ -140,7 +158,8 @@ fn main() -> Result<()> {
             let integration = std::env::var("AUTOCAST_INTEGRATION_URL").unwrap_or_else(|_| "http://127.0.0.1:3360".into());
             let storage = std::env::var("AUTOCAST_STORAGE_URL").unwrap_or_else(|_| "http://127.0.0.1:3340".into());
             let workers = std::env::var("VIDEO_RENDER_CONCURRENCY").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-            let ctx = std::sync::Arc::new(ops::Ctx::new(base, data, integration, storage, workers));
+            let core = core_client::command_from_env()?;
+            let ctx = std::sync::Arc::new(ops::Ctx::new(base, data, integration, storage, workers, core));
             // 포트: --port > VIDEO_PORT > 3500.
             let port: u16 = match arg(&args, "--port") {
                 Some(v) => v.parse()?,
@@ -155,7 +174,7 @@ fn main() -> Result<()> {
             let mcp_port: Option<u16> = if args.iter().any(|a| a == "--no-mcp") { None } else { Some(arg(&args, "--mcp-port").map(|v| v.parse()).transpose()?.unwrap_or(3510)) };
             server::serve(ctx, port, mcp_port)?;
         }
-        _ => bail!("쓰는 법: video <validate|frame|render|inspect|beats|scout|timeline|settings|formats|serve|mcp> …"),
+        _ => bail!("쓰는 법: video <validate|frame|render|inspect|beats|scout|timeline|settings|formats|files|serve|mcp|core> …"),
     }
     Ok(())
 }

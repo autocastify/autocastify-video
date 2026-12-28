@@ -1,8 +1,8 @@
 //! VideoDoc v1 — 장면 문서 타입과 의미 검증. 구조 계약은 `schema/videodoc.v1.schema.json`.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct VideoDoc {
     pub version: u32,
@@ -22,7 +22,7 @@ pub struct VideoDoc {
 }
 
 /// 영상 알림 정보. 나중에 발행 단계가 읽는다.
-#[derive(Deserialize, serde::Serialize, Debug, Clone, Default)]
+#[derive(Deserialize, Serialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct DocMeta {
     pub title: Option<String>,
@@ -32,7 +32,7 @@ pub struct DocMeta {
 }
 
 /// 소리 트랙 — 소재(video의 원음 또는 audio 파일)의 한 구간을 타임라인 `at`초에 놓는다.
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct AudioTrack {
     pub source: String,
@@ -49,7 +49,7 @@ pub struct AudioTrack {
 
 /// 박자 — `track`번 소리 트랙에서 뽑은 박자 시각(타임라인 기준)에 컷·글자·효과를 맞춘다.
 /// `times`(타임라인 초)는 자동으로 못 뽑을 때(대사·효과음 구간)를 위해 직접 적는 길이다.
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct BeatsSpec {
     pub track: Option<usize>,
@@ -60,7 +60,7 @@ pub struct BeatsSpec {
     pub times: Option<Vec<f64>>,
 }
 
-#[derive(Deserialize, Debug, Clone, Default)]
+#[derive(Deserialize, Serialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Theme {
     #[serde(default)]
@@ -69,14 +69,14 @@ pub struct Theme {
     pub font: HashMap<String, String>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
     pub kind: String,
     pub path: String,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
     pub id: String,
@@ -91,7 +91,7 @@ pub struct Scene {
     pub elements: Vec<Element>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Transition {
     /// cut | fade | flash | dip | wipe | slide | zoom
@@ -107,7 +107,7 @@ pub struct Transition {
     pub softness: Option<f32>,
 }
 
-#[derive(Deserialize, Debug, Clone, Default)]
+#[derive(Deserialize, Serialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Background {
     pub color: Option<String>,
@@ -119,7 +119,7 @@ pub struct Background {
 
 /// 은은한 배경 움직임 — 두 색 그라데이션의 각도가 천천히 흔들리고 빛무리가 느리게 떠다닌다.
 /// 시각은 영상 전체 타임라인 기준이라 장면이 이어져도 움직임이 끊기지 않는다.
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Ambient {
     /// drift(하나뿐)
@@ -138,7 +138,7 @@ pub struct Ambient {
     pub glow_opacity: Option<f32>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Clip {
     pub source: String,
@@ -157,26 +157,26 @@ pub struct Clip {
     pub speeds: Vec<SpeedStep>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct SpeedStep {
     pub from: f64,
     pub speed: f64,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct Focus {
     pub x: f32,
     pub y: f32,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct Zoom {
     pub from: f32,
     pub to: f32,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Grade {
     pub contrast: Option<f32>,
@@ -184,7 +184,7 @@ pub struct Grade {
     pub vignette: Option<f32>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Effect {
     pub kind: String,
@@ -199,7 +199,7 @@ pub struct Effect {
     pub intensity: Option<f32>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Element {
     pub id: String,
@@ -225,7 +225,7 @@ pub struct Element {
 }
 
 /// 숫자 올라가는 효과. 끝값·소수 자릿수·천 단위 쉼표·앞뒤 기호는 `value`가 정한다.
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Count {
     /// 시작값(기본 0).
@@ -237,7 +237,7 @@ pub struct Count {
 }
 
 /// 일부 글자 강조 — `text`와 같은 글자 구간이 값 안에 나타나는 모든 자리를 칠한다.
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Span {
     pub text: String,
@@ -246,7 +246,7 @@ pub struct Span {
 }
 
 /// 그래프 — 박스 안에 `values`를 그린다. 그려지는 움직임은 `seconds`·`delay`.
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Chart {
     /// line | bar
@@ -275,7 +275,7 @@ pub struct Chart {
 }
 
 /// 도형 — 박스를 채우는 사각·둥근 사각·타원(정사각 박스면 원), 또는 박스 대각선의 선. 테두리는 `style.stroke`, 투명도는 `style.opacity`.
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Shape {
     /// rect | rrect | ellipse | line
@@ -290,7 +290,7 @@ pub struct Shape {
 }
 
 /// 두 색 사이 선형 그라데이션. `angle`은 도(0=왼→오른쪽, 90=위→아래).
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Gradient {
     pub from: String,
@@ -298,7 +298,7 @@ pub struct Gradient {
     pub angle: Option<f32>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct BoxPx {
     pub x: f32,
     pub y: f32,
@@ -306,7 +306,7 @@ pub struct BoxPx {
     pub h: f32,
 }
 
-#[derive(Deserialize, Debug, Clone, Default)]
+#[derive(Deserialize, Serialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Style {
     pub font: Option<String>,
@@ -321,13 +321,13 @@ pub struct Style {
     pub shadow: Option<Shadow>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct Stroke {
     pub color: String,
     pub width: f32,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct Shadow {
     pub dx: Option<f32>,
     pub dy: Option<f32>,
@@ -335,7 +335,7 @@ pub struct Shadow {
     pub color: String,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Motion {
     pub preset: String,
@@ -348,7 +348,7 @@ pub struct Motion {
     pub softness: Option<f32>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Visible {
     #[serde(rename = "fromSeconds")]

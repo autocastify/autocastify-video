@@ -278,7 +278,7 @@ pub fn spawn_encoder(device: &Device, out: &str, w: u32, h: u32, fps: u32, audio
         }
     };
     args.extend(["-movflags", "+faststart", out].map(String::from));
-    let mut child = Command::new(program).args(&args).stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().context("ffmpeg 인코드 실행 실패")?;
+    let mut child = Command::new(program).args(&args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().context("ffmpeg 인코드 실행 실패")?;
     let mut err = child.stderr.take().unwrap();
     // 파이프가 차서 ffmpeg가 멈추지 않게 따로 읽는다.
     let stderr = std::thread::spawn(move || {
@@ -388,6 +388,7 @@ pub fn resolve_source(path: &str, base: &std::path::Path) -> Result<std::path::P
         let st = Command::new("ffmpeg")
             .args(["-y", "-v", "error", "-i", path, "-c", "copy", &tmp.to_string_lossy()])
             .stdin(Stdio::null())
+            .stdout(Stdio::null())
             .status()
             .context("ffmpeg 내려받기 실행 실패")?;
         if !st.success() {
@@ -398,11 +399,20 @@ pub fn resolve_source(path: &str, base: &std::path::Path) -> Result<std::path::P
     Ok(file)
 }
 
+/// 내용 앞머리가 PNG인가 — 해시 이름 파일처럼 확장자가 없을 수 있다.
+fn is_png(path: &Path) -> bool {
+    let mut head = [0u8; 8];
+    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == *b"\x89PNG\r\n\x1a\n"
+}
+
 /// 이미지 소재를 PNG 파일로 돌려준다 — 로컬 PNG는 그대로, 그 밖(jpg·webp·원격 주소)은 ffmpeg가 한 장을 풀어 캐시 폴더(`cache_dir`)에 PNG로 둔다.
 pub fn resolve_image(path: &str, base: &std::path::Path) -> Result<std::path::PathBuf> {
     let remote = path.starts_with("http://") || path.starts_with("https://");
-    if !remote && path.to_ascii_lowercase().ends_with(".png") {
-        return Ok(locate(base, path));
+    if !remote {
+        let file = locate(base, path);
+        if is_png(&file) {
+            return Ok(file);
+        }
     }
     use std::hash::{Hash, Hasher};
     let mut input = if remote { path.to_string() } else { locate(base, path).to_string_lossy().to_string() };
@@ -416,7 +426,7 @@ pub fn resolve_image(path: &str, base: &std::path::Path) -> Result<std::path::Pa
         // 정적 ffmpeg는 https를 직접 받다가 죽는 일이 있어(실측: segfault) 원격 주소는 curl로 먼저 받는다.
         let raw = dir.join(format!("{:016x}.part.img", h.finish()));
         if remote {
-            let st = Command::new("curl").args(["-fsSL", "--max-time", "30", "-o"]).arg(&raw).arg("--").arg(path).stdin(Stdio::null()).status().context("curl 실행 실패")?;
+            let st = Command::new("curl").args(["-fsSL", "--max-time", "30", "-o"]).arg(&raw).arg("--").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).status().context("curl 실행 실패")?;
             if !st.success() {
                 let _ = std::fs::remove_file(&raw);
                 bail!("이미지를 내려받지 못했다: {path}");
@@ -426,6 +436,7 @@ pub fn resolve_image(path: &str, base: &std::path::Path) -> Result<std::path::Pa
         let st = Command::new("ffmpeg")
             .args(["-y", "-v", "error", "-i", &input, "-frames:v", "1", &tmp.to_string_lossy()])
             .stdin(Stdio::null())
+            .stdout(Stdio::null())
             .status()
             .context("ffmpeg 이미지 풀기 실행 실패")?;
         let _ = std::fs::remove_file(&raw);

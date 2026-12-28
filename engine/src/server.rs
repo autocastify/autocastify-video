@@ -279,7 +279,7 @@ fn route(ctx: &Arc<Ctx>, req: &Req) -> ApiResult<Resp> {
         ("POST", ["frames"]) => ops::frame(ctx, &req.json()?).map(|(v, _)| Resp::Json(200, v)),
         ("POST", ["timelines"]) => ok(ops::timeline_of(ctx, &req.json()?)),
         ("POST", ["settings"]) => ok(ops::settings_of(ctx, &req.json()?)),
-        ("POST", ["beats"]) => ok(ops::beats(&req.json()?)),
+        ("POST", ["beats"]) => ok(ops::beats(ctx, &req.json()?)),
         ("POST", ["trailers", "lookup"]) => ok(ops::find_trailer(ctx, &req.json()?)),
         ("POST", ["game-assets", "lookup"]) => ok(ops::find_game_assets(ctx, &req.json()?)),
         ("POST", ["trailers", "scout"]) => ops::scout_trailer(ctx, &req.json()?).map(|(v, _)| Resp::Json(200, v)),
@@ -440,7 +440,10 @@ pub fn serve_background(ctx: Arc<Ctx>, rest_port: u16, mcp_port: Option<u16>) ->
             }
         });
     }
-    crate::media::warm_device();
+    // 코어를 따로 두면 GPU는 코어가 잰다.
+    if ctx.engine.is_local() {
+        crate::media::warm_device();
+    }
     let allow = Allow::from_env();
     match editor_dir() {
         Some(d) => eprintln!("편집기 http://127.0.0.1:{}/ ({})", rest.local_addr()?.port(), d.display()),

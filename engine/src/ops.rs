@@ -1,13 +1,13 @@
 //! 표면이 같이 쓰는 동작 — HTTP·MCP(그리고 CLI 일부)가 이 함수들을 부른다. 입력은 JSON 객체, 출력은 JSON.
 //! 영상 문서는 요청에 직접 싣거나(`document`) 등록한 문서의 판을 가리킨다(`documentId`·`version`).
+use crate::core_client::{Client, Engine};
 use crate::doc::VideoDoc;
 use crate::jobs::{Jobs, Submit, Upload};
-use crate::render::Renderer;
 use crate::resolve::{self, BeatReport};
 use crate::settings::{self, Quality};
 use crate::store::Store;
 use crate::util::{new_id, ApiError, ApiResult};
-use crate::{beat, httpc, media, scout, timeline};
+use crate::{beat, httpc, timeline};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,16 +24,22 @@ pub struct Ctx {
     pub store: Store,
     pub templates: crate::template::Templates,
     pub jobs: Arc<Jobs>,
+    /// 그리는 일을 하는 곳 — 같은 프로세스이거나 코어.
+    pub engine: Arc<Engine>,
     /// 편집기 채팅(대화 저장·모델 호출).
     pub editor: crate::editor::Editor,
 }
 
 impl Ctx {
-    pub fn new(base: PathBuf, data: PathBuf, integration: String, storage: String, workers: usize) -> Ctx {
+    pub fn new(base: PathBuf, data: PathBuf, integration: String, storage: String, workers: usize, core: Option<Vec<String>>) -> Ctx {
         let _ = std::fs::create_dir_all(data.join("frames"));
         crate::media::set_cache_dir(data.join("cache"));
-        let jobs = Jobs::start(&data, base.clone(), storage.clone(), workers);
-        Ctx { store: Store::new(&data), templates: crate::template::Templates::new(&data), editor: crate::editor::Editor::new(&data), base, data, integration, storage, jobs }
+        let engine = Arc::new(match core {
+            Some(command) => Engine::Core(Box::new(Client::new(command, data.join("core-work"), data.join("cache/hashes.json")))),
+            None => Engine::Local,
+        });
+        let jobs = Jobs::start(&data, base.clone(), storage.clone(), workers, engine.clone());
+        Ctx { store: Store::new(&data), templates: crate::template::Templates::new(&data), editor: crate::editor::Editor::new(&data), base, data, integration, storage, jobs, engine }
     }
 }
 
@@ -89,7 +95,7 @@ pub fn prepare(ctx: &Ctx, v: &Value) -> ApiResult<Result<(VideoDoc, BeatReport),
         Ok(d) => d,
         Err(e) => return Ok(Err(vec![json!({"path": "(문서 구조)", "message": e.to_string()})])),
     };
-    Ok(resolve::prepare(d, &ctx.base).map_err(|p| problems_json(&p)))
+    Ok(resolve::prepare(d, &ctx.base, &|p, s, t, m, c| ctx.engine.beats(p, s, t, m, c)).map_err(|p| problems_json(&p)))
 }
 
 /// 검증을 통과해야 하는 동작용 — 문제가 있으면 400.
@@ -108,14 +114,12 @@ pub fn validate(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
 
 fn save_frame(ctx: &Ctx, d: &VideoDoc, at: f64) -> ApiResult<(Value, String)> {
     let n = (at * d.fps as f64).round() as u32;
-    let r = Renderer::new(d.clone(), &ctx.base).map_err(ApiError::internal)?;
     if n >= d.total_frames() {
         return Err(ApiError::bad("FRAME_OUT_OF_RANGE", format!("{at}초는 영상 밖이다(길이 {:.3}초)", d.total_frames() as f64 / d.fps as f64)));
     }
-    let pm = r.frame_at(n).map_err(ApiError::internal)?;
     let name = format!("{}.png", new_id());
     let path = ctx.data.join("frames").join(&name);
-    pm.save_png(&path).map_err(ApiError::internal)?;
+    ctx.engine.frame(d, &ctx.base, n, &path)?;
     Ok((json!({"frame": n, "at": n as f64 / d.fps as f64, "png": path.to_string_lossy(), "url": format!("/video/apis/files/frames/{name}")}), path.to_string_lossy().to_string()))
 }
 
@@ -180,27 +184,24 @@ pub fn compare(ctx: &Ctx, a: &Value) -> ApiResult<(Value, Vec<String>)> {
     Ok((out, paths))
 }
 
-/// 결과 MP4 검사 — 코덱·해상도·fps·프레임 수·길이. 렌더 작업이 있으면 요청한 값과 맞는지도 낸다.
-pub fn inspect_path(path: &str) -> ApiResult<Value> {
-    if !Path::new(path).exists() {
-        return Err(ApiError::not_found("FILE_NOT_FOUND", format!("파일이 없다: {path}")));
-    }
-    media::inspect(path).map_err(|e| ApiError::bad("INSPECT_FAILED", format!("{e:#}")))
-}
-
+/// 결과 MP4 검사 — 코덱·해상도·fps·프레임 수·길이, 요청한 값과 맞는지, 검은·멈춘 구간.
 pub fn inspect_render(ctx: &Ctx, id: &str) -> ApiResult<Value> {
     let path = ctx.jobs.video_path(id)?;
     let job = ctx.jobs.get(id)?;
-    let mut v = inspect_path(&path.to_string_lossy())?;
+    if !path.exists() {
+        return Err(ApiError::not_found("FILE_NOT_FOUND", format!("파일이 없다: {}", path.display())));
+    }
+    let found = ctx.engine.inspect(&path)?;
+    let mut v = found["info"].clone();
     let expect = job["frames"].as_u64();
     let got = v["streams"][0]["nb_read_frames"].as_str().and_then(|s| s.parse::<u64>().ok());
     v["expected"] = json!({"frames": expect, "fps": job["fps"]});
     v["frameCountMatches"] = json!(expect.is_some() && expect == got);
     // 검은 프레임·멈춘 구간 — 장면 의도(소재 클립 없는 장면의 정지·검정, 검정을 거치는 dip)에 들면 intended, 아니면 의심
-    let dur = v["streams"][0]["duration"].as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
     let fps = job["fps"].as_f64().unwrap_or(30.0);
     let scenes = job["timeline"]["scenes"].as_array().cloned().unwrap_or_default();
-    let (black, frozen) = media::detect_anomalies(&path.to_string_lossy(), dur).map_err(|e| ApiError::bad("INSPECT_FAILED", format!("{e:#}")))?;
+    let spans = |key: &str| -> ApiResult<Vec<(f64, f64)>> { serde_json::from_value(found[key].clone()).map_err(ApiError::internal) };
+    let (black, frozen) = (spans("black")?, spans("frozen")?);
     let scene_at = |t: f64| -> Option<(Value, f64)> {
         let mut found = None;
         for s in &scenes {
@@ -244,7 +245,7 @@ pub fn inspect_render(ctx: &Ctx, id: &str) -> ApiResult<Value> {
 }
 
 /// 소재의 소리에서 박자 시각을 뽑는다.
-pub fn beats(a: &Value) -> ApiResult<Value> {
+pub fn beats(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
     let src = need(a, "source")?;
     let start = f_arg(a, "start")?.unwrap_or(0.0);
     let dur = f_arg(a, "duration")?.unwrap_or(60.0);
@@ -253,13 +254,29 @@ pub fn beats(a: &Value) -> ApiResult<Value> {
         Some(m) => beat::Mode::parse(m).ok_or_else(|| ApiError::bad("INVALID_ARGUMENT", "mode는 auto|grid|onset"))?,
         None => beat::Mode::Auto,
     };
-    let b = beat::detect(src, start, dur, mode, minc).map_err(|e| ApiError::bad("BEATS_FAILED", format!("{e:#}")))?;
+    let b = ctx.engine.beats(src, start, dur, mode, minc).map_err(|e| ApiError::bad("BEATS_FAILED", format!("{e:#}")))?;
     Ok(json!({"kind": b.as_ref().map(|b| b.kind), "bpm": b.as_ref().and_then(|b| b.bpm), "confidence": b.as_ref().map(|b| b.confidence),
         "minConfidence": minc, "beats": b.map(|b| b.times)}))
 }
 
 /// 렌더 제출 — 문서를 검증하고 큐에 올린다. 문제가 있으면 큐에 넣지 않고 400.
+/// 렌더를 보낼 코어의 이름(`target`) — 뜻은 코어를 잇는 쪽이 안다.
+fn target_of(ctx: &Ctx, a: &Value) -> ApiResult<Option<String>> {
+    let t = match a.get("target") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(v) => v.as_str().unwrap_or_default(),
+    };
+    if t.is_empty() || t.len() > 64 || !t.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) {
+        return Err(ApiError::bad("INVALID_ARGUMENT", "target은 영문·숫자·._- 64자까지"));
+    }
+    if ctx.engine.is_local() {
+        return Err(ApiError::bad("CORE_TARGET_UNAVAILABLE", "코어를 따로 두지 않아 target을 쓸 수 없다(VIDEO_CORE_COMMAND)"));
+    }
+    Ok(Some(t.into()))
+}
+
 pub fn submit_render(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
+    let target = target_of(ctx, a)?;
     let inp = doc_input(ctx, a)?;
     let quality = Quality::from_json(a.get("quality")).map_err(|m| ApiError::bad("INVALID_QUALITY", m))?;
     let (doc, beats) = prepared(ctx, &inp.value)?;
@@ -280,6 +297,7 @@ pub fn submit_render(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
         version: inp.version,
         quality,
         upload,
+        target,
         source_run_id: s_arg(a, "sourceRunId").map(String::from),
         source_step: s_arg(a, "sourceStep").map(String::from),
     }))
@@ -420,13 +438,14 @@ fn job_view(job: &Value) -> Value {
 /// 템플릿 + 자료로 문서를 채워 등록하고 렌더를 제출한다. 긴 일이라 `job_id`로 render_status를 부른다.
 pub fn template_render(ctx: &Ctx, a: &Value) -> ApiResult<Value> {
     let t = ctx.templates.get(need(a, "template")?)?;
+    target_of(ctx, a)?;
     let filled = crate::template::fill(&t, a.get("data"), a.get("rows"))?;
     let inp = doc_input(ctx, &json!({"document": filled, "format": a.get("format")}))?;
     prepared(ctx, &inp.value)?;
     let stamp = new_id();
     let idx = ctx.store.create(&format!("{}-{}", t["name"].as_str().unwrap_or("template"), &stamp[..stamp.len().min(8)]), &inp.value, Some("템플릿에서 채움"))?;
     let mut args = json!({"documentId": idx["id"]});
-    for k in ["quality", "upload", "sourceRunId", "sourceStep"] {
+    for k in ["quality", "upload", "target", "sourceRunId", "sourceStep"] {
         if let Some(v) = a.get(k) {
             args[k] = v.clone();
         }
@@ -515,20 +534,20 @@ pub fn scout_trailer(ctx: &Ctx, a: &Value) -> ApiResult<(Value, Option<String>)>
         }
         _ => return Err(ApiError::bad("MISSING_ARGUMENT", "videoId(find_trailer 결과) 또는 source가 필요하다")),
     };
-    let s = scout::scout(&src, length, max).map_err(|e| ApiError::bad("SCOUT_FAILED", format!("{e:#}")))?;
-    let mut out = s.to_json();
+    let name = format!("{}.png", new_id());
+    let path = ctx.data.join("frames").join(&name);
+    let want = a.get("sheet").and_then(|v| v.as_bool()) != Some(false);
+    let found = ctx.engine.scout(&src, length, max, want.then_some(path.as_path()))?;
+    let mut out = found["scout"].clone();
     out["fetched"] = fetched;
     out["note"] = json!("후보 start·duration을 fetch_clip의 start·duration에 그대로 준다(in:0을 그대로 쓰지 않는다). skip 구간은 쓰지 않는다. 접촉 시트: 위에서부터 후보 줄(왼쪽 위 흰 네모 수 = 순위), 마지막 빨간 테두리 줄은 건너뛸 구간 대표 프레임");
     let mut png = None;
-    if a.get("sheet").and_then(|v| v.as_bool()) != Some(false) {
-        let name = format!("{}.png", new_id());
-        let path = ctx.data.join("frames").join(&name);
-        match scout::contact_sheet(&src, &s, &path) {
-            Ok(rows) => {
-                out["contactSheet"] = json!({"url": format!("/video/apis/files/frames/{name}"), "png": path.to_string_lossy(), "rows": rows});
-                png = Some(path.to_string_lossy().to_string());
-            }
-            Err(e) => out["contactSheet"] = json!({"error": format!("{e:#}")}),
+    if want {
+        if found["sheetError"].is_null() {
+            out["contactSheet"] = json!({"url": format!("/video/apis/files/frames/{name}"), "png": path.to_string_lossy(), "rows": found["rows"]});
+            png = Some(path.to_string_lossy().to_string());
+        } else {
+            out["contactSheet"] = json!({"error": found["sheetError"]});
         }
     }
     Ok((out, png))

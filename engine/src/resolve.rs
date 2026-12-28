@@ -42,8 +42,11 @@ fn uses_beats(doc: &VideoDoc) -> bool {
     })
 }
 
+/// 소리에서 박자를 뽑는 함수(`beat::detect`와 같은 인자) — 어디서 뽑을지는 부르는 쪽이 정한다.
+pub type Detect<'a> = &'a dyn Fn(&str, f64, f64, beat::Mode, f64) -> anyhow::Result<Option<beat::Beats>>;
+
 /// 박자 시각(타임라인 초)을 구한다. 뽑기 → 안 되면 `times` → 없으면 빈 목록과 까닭.
-fn beat_times(doc: &VideoDoc, base: &Path, out: &mut BeatReport) -> Result<(), Problem> {
+fn beat_times(doc: &VideoDoc, base: &Path, detect: Detect, out: &mut BeatReport) -> Result<(), Problem> {
     let spec = doc.beats.clone().unwrap_or(BeatsSpec { track: None, min_confidence: None, mode: None, times: None });
     let ti = spec.track.unwrap_or(0);
     let mut detected_note = String::from("beats 항목이 문서에 없다");
@@ -62,7 +65,7 @@ fn beat_times(doc: &VideoDoc, base: &Path, out: &mut BeatReport) -> Result<(), P
                 let used = tr.out.unwrap_or(total) - from;
                 let minc = spec.min_confidence.unwrap_or(beat::DEFAULT_MIN_CONFIDENCE);
                 let mode = spec.mode.as_deref().and_then(beat::Mode::parse).unwrap_or(beat::Mode::Auto);
-                match beat::detect(&full, from, to - from, mode, minc) {
+                match detect(&full, from, to - from, mode, minc) {
                     Ok(Some(b)) => {
                         let at = tr.at.unwrap_or(0.0);
                         out.bpm = b.bpm;
@@ -91,13 +94,13 @@ fn beat_times(doc: &VideoDoc, base: &Path, out: &mut BeatReport) -> Result<(), P
 }
 
 /// 박자를 풀고 검증한다. 문제가 있으면 모아서 돌려준다.
-pub fn prepare(mut doc: VideoDoc, base: &Path) -> Result<(VideoDoc, BeatReport), Vec<Problem>> {
+pub fn prepare(mut doc: VideoDoc, base: &Path, detect: Detect) -> Result<(VideoDoc, BeatReport), Vec<Problem>> {
     let mut rep = BeatReport { source: "none".into(), ..Default::default() };
     let mut probs: Vec<Problem> = Vec::new();
     let needs = uses_beats(&doc);
     let mut avail = true;
     if needs || doc.beats.is_some() {
-        if let Err(p) = beat_times(&doc, base, &mut rep) {
+        if let Err(p) = beat_times(&doc, base, detect, &mut rep) {
             if needs {
                 probs.push(p);
                 avail = false;

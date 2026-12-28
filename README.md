@@ -57,6 +57,8 @@ curl -s http://127.0.0.1:3500/video/apis/health
 | `VIDEO_ALLOWED_ORIGINS` | 브라우저가 부를 수 있는 출처(쉼표로 여럿) | 없음 |
 | `VIDEO_NOTIFY_URL`·`VIDEO_NOTIFY_TOKEN` | 주면 렌더 완료·실패를 그 주소로 `POST {title, body, level}`(토큰은 Bearer) | 없음 |
 | `VIDEO_FORCE_CPU` | 시험·계측용 — `1`이면 GPU를 재지 않고 CPU(libx264)로 인코드 | 없음(되는 기계에서는 GPU) |
+| `VIDEO_CORE_COMMAND` | 그리는 일을 따로 맡길 코어를 띄우는 명령 — 글자 배열 JSON(`["/path/video","core"]`), 셸을 거치지 않는다([설계 §19](docs/design.md)) | 없음(한 프로세스) |
+| `VIDEO_CORE_WORK` | 코어의 일 폴더 | 콘솔이 띄우면 `<데이터>/core-work`, 아니면 임시 폴더 |
 | `AUTOCAST_STORAGE_URL` | 결과 업로드할 autocastify 파일 저장소 | `http://127.0.0.1:3340` |
 | `AUTOCAST_INTEGRATION_URL` | 예고편 찾기·구간 내려받기를 부르는 연동 API | `http://127.0.0.1:3360` |
 
