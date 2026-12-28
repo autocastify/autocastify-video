@@ -465,17 +465,50 @@ fn 일_폴더_코어는_성공과_실패를_파일과_종료_코드로_낸다() 
     assert!(!ok && !mp4.exists() && result["error"]["code"] == "FILE_NOT_LISTED", "{result}");
 }
 
+/// 콘솔·코어를 나누기 전 판이 데이터 폴더에 쓴 파일 모양 그대로.
 #[test]
-fn 앞_판의_렌더_기록을_그대로_연다() {
+fn 앞_판의_문서_템플릿_렌더_기록을_그대로_연다() {
     let d = workdir("old");
-    std::fs::create_dir_all(d.join("data/renders")).unwrap();
-    let record = json!({"id": "abc", "status": "COMPLETED", "progress": 1.0, "error": null, "documentId": null, "version": null,
+    let at = "2026-12-01T00:00:00.000Z";
+    let video = |title: &str| {
+        json!({"version": 1, "fps": 30, "width": 320, "height": 568, "theme": {"font": {"display": font()}},
+            "sources": {"pic": {"kind": "image", "path": "pic.jpg"}},
+            "scenes": [{"id": "s1", "seconds": 1, "elements": [
+                {"id": "t", "kind": "text", "value": title, "box": {"x": 10, "y": 200, "w": 300, "h": 120}, "style": {"font": "display", "size": 40, "color": "#ffffff"}},
+                {"id": "p", "kind": "image", "source": "pic", "box": {"x": 100, "y": 380, "w": 120, "h": 120}}
+            ]}]})
+    };
+    let put = |path: &str, v: Value| {
+        let p = d.join("data").join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    };
+    let version = |n: u32| json!({"version": n, "createdAt": at, "note": null, "revertOf": null});
+    put("documents/d1/index.json", json!({"id": "d1", "name": "앞 판 문서", "latest": 2, "createdAt": at, "updatedAt": at, "versions": [version(1), version(2)]}));
+    put("documents/d1/v1.json", video("하나"));
+    put("documents/d1/v2.json", video("둘"));
+    put("templates/card.json", json!({"name": "card", "description": null, "repeatScene": null, "params": ["title"], "sample": {"data": {"title": "견본"}},
+        "createdAt": at, "updatedAt": at, "document": video("{{title}}")}));
+    put("renders/abc.json", json!({"id": "abc", "status": "COMPLETED", "progress": 1.0, "error": null, "documentId": "d1", "version": 2,
         "quality": {"name": "standard", "x264Preset": "veryfast", "crf": 16}, "frames": 30, "fps": 30, "timeline": {"fps": 30, "scenes": []},
-        "createdAt": "2026-12-01T00:00:00.000Z", "updatedAt": "2026-12-01T00:00:00.000Z", "result": {"videoSeconds": 1.0}});
-    std::fs::write(d.join("data/renders/abc.json"), record.to_string()).unwrap();
+        "createdAt": at, "updatedAt": at, "result": {"videoSeconds": 1.0}}));
     for core in [None, Some(plain())] {
         let sv = start(&d, "data", core);
+        let get = |path: &str| {
+            let (s, v) = api(&sv, "GET", path, None);
+            assert_eq!(s, 200, "{path}: {v}");
+            v
+        };
+        assert_eq!(get("/documents/d1")["document"], video("둘"));
+        assert_eq!(get("/documents/d1?version=1")["document"], video("하나"));
+        assert_eq!(get("/templates/card")["document"], video("{{title}}"));
         let v = job(&sv, "abc");
         assert_eq!((v["status"].as_str(), v["result"]["videoSeconds"].as_f64()), (Some("COMPLETED"), Some(1.0)), "{v}");
+        let done = wait_done(&sv, &submit(&sv, json!({"documentId": "d1", "version": 1})));
+        assert_eq!(done["status"], "COMPLETED", "{done}");
+        let (s, v) = post(&sv, "/templates/card/renders", json!({"data": {"title": "새 판"}}));
+        assert_eq!(s, 202, "{v}");
+        let done = wait_done(&sv, v["id"].as_str().unwrap());
+        assert_eq!(done["status"], "COMPLETED", "{done}");
     }
 }
