@@ -80,9 +80,11 @@ fn main() -> Result<()> {
             let secs = d.total_frames() as f64 / d.fps as f64;
             let r = render::Renderer::new(d, &base)?;
             let t0 = Instant::now();
-            r.render_with(&out, &q, None)?;
+            let report = r.render_with(&out, &q, None)?;
             let el = t0.elapsed().as_secs_f64();
-            println!("{}", serde_json::json!({"ok": true, "mp4": out, "videoSeconds": secs, "renderSeconds": el, "realtimeFactor": secs / el, "quality": q.to_json(), "beats": rep}));
+            let mut result = serde_json::json!({"ok": true, "mp4": out, "videoSeconds": secs, "renderSeconds": el, "realtimeFactor": secs / el, "quality": q.to_json(), "beats": rep});
+            report.add_to(&mut result);
+            println!("{result}");
         }
         "inspect" => {
             let v = media::inspect(args.get(1).context("mp4 경로가 필요하다")?)?;

@@ -166,6 +166,19 @@ describe('영상 편집기', () => {
     const video = await screen.findByTestId('ve-video');
     expect(video).toHaveAttribute('src', 'http://localhost:3000/video/apis/renders/r1/video');
     expect(await screen.findByTestId('ve-anomalies')).toHaveTextContent('검은·멈춘 구간 의심 1곳 (1.2초)');
+    // encode 없는 옛 작업에는 장치 칩이 없다.
+    expect(screen.queryByTestId('ve-encode')).not.toBeInTheDocument();
+  });
+
+  it('끝난 미리보기 렌더의 인코드 장치와 걸린 시간을 머리줄에 보인다', async () => {
+    serve({ up: true, withVideo: true, ready: true });
+    server.use(
+      http.post('/video/apis/renders', () =>
+        HttpResponse.json({ id: 'r1', status: 'COMPLETED', videoUrl: '/video/apis/renders/r1/video', result: { renderSeconds: 12.3, encode: { device: 'gpu', encoder: 'h264_nvenc', fallbackReason: null } } }, { status: 202 }),
+      ),
+    );
+    renderEditor();
+    expect(await screen.findByTestId('ve-encode')).toHaveTextContent('GPU 12초');
   });
 
   it('아직 안 나온 요소(drawn:false)는 화면에서 고르지 않고, 고른 요소는 문서 칸(box)으로 AI에 간다', async () => {

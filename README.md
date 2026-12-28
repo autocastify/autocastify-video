@@ -56,6 +56,7 @@ curl -s http://127.0.0.1:3500/video/apis/health
 | `VIDEO_PORT` | REST 포트(`--port`가 우선) | 3500 |
 | `VIDEO_ALLOWED_ORIGINS` | 브라우저가 부를 수 있는 출처(쉼표로 여럿) | 없음 |
 | `VIDEO_NOTIFY_URL`·`VIDEO_NOTIFY_TOKEN` | 주면 렌더 완료·실패를 그 주소로 `POST {title, body, level}`(토큰은 Bearer) | 없음 |
+| `VIDEO_FORCE_CPU` | 시험·계측용 — `1`이면 GPU를 재지 않고 CPU(libx264)로 인코드 | 없음(되는 기계에서는 GPU) |
 | `AUTOCAST_STORAGE_URL` | 결과 업로드할 autocastify 파일 저장소 | `http://127.0.0.1:3340` |
 | `AUTOCAST_INTEGRATION_URL` | 예고편 찾기·구간 내려받기를 부르는 연동 API | `http://127.0.0.1:3360` |
 

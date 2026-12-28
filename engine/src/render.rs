@@ -5,8 +5,8 @@ use crate::rich::{char_attrs, counted, find_number, SpanRule};
 use ab_glyph::{Font, FontArc, FontVec, OutlineCurve, VariableFont};
 use anyhow::{Context, Result};
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use tiny_skia::{Color, FillRule, FilterQuality, GradientStop, LineJoin, LinearGradient, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, PixmapRef, Point, Rect, Shader, SpreadMode, Transform};
 use tiny_skia::Stroke as SkStroke;
 
@@ -15,6 +15,44 @@ use tiny_skia::Stroke as SkStroke;
 pub struct Control {
     pub done: std::sync::atomic::AtomicU32,
     pub cancel: std::sync::atomic::AtomicBool,
+}
+
+/// 렌더가 무엇으로 돌았고 어디서 기다렸는지.
+pub struct Report {
+    pub device: media::Device,
+    /// GPU가 도중에 죽어 CPU로 다시 돌았으면 까닭 한 줄.
+    pub fallback_reason: Option<String>,
+    pub timings: Timings,
+}
+
+/// 렌더 순환이 각 단계에서 기다린 시간(단계들은 파이프로 겹쳐 돈다).
+#[derive(Default)]
+pub struct Timings {
+    pub decode: Duration,
+    pub draw: Duration,
+    pub encode: Duration,
+}
+
+impl Report {
+    /// 결과에 `encode`·`timings`를 싣는다.
+    pub fn add_to(&self, result: &mut serde_json::Value) {
+        let (device, encoder) = self.device.names();
+        result["encode"] = serde_json::json!({"device": device, "encoder": encoder, "fallbackReason": self.fallback_reason});
+        let t = &self.timings;
+        result["timings"] = serde_json::json!({"decodeSeconds": t.decode.as_secs_f64(), "drawSeconds": t.draw.as_secs_f64(), "encodeSeconds": t.encode.as_secs_f64()});
+    }
+}
+
+/// 인코더가 낸 실패 — 다른 장치로 다시 돌릴 수 있는 것만 담는다(취소·입력 오류는 아니다).
+enum Failure {
+    Encoder(anyhow::Error),
+    Other(anyhow::Error),
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(e: anyhow::Error) -> Self {
+        Failure::Other(e)
+    }
 }
 
 pub struct Renderer {
@@ -1107,8 +1145,11 @@ impl Renderer {
     }
 
     /// 화질을 정하고, `ctl`이 있으면 진행 프레임 수를 올리며 취소 요청을 확인한다(서버 렌더 작업용).
-    pub fn render_with(&self, out: &str, q: &crate::settings::Quality, ctl: Option<&Control>) -> Result<()> {
-        let total = self.doc.total_frames();
+    pub fn render_with(&self, out: &str, q: &crate::settings::Quality, ctl: Option<&Control>) -> Result<Report> {
+        self.render_using(media::device(), out, q, ctl)
+    }
+
+    fn render_using(&self, device: media::Device, out: &str, q: &crate::settings::Quality, ctl: Option<&Control>) -> Result<Report> {
         let mut tracks = Vec::new();
         for a in &self.doc.audio {
             let src = &self.doc.sources[&a.source];
@@ -1117,8 +1158,30 @@ impl Renderer {
             let to = a.out.unwrap_or(crate::media::probe_duration(&path)?);
             tracks.push(media::AudioInput { path, from, to, at: a.at.unwrap_or(0.0), volume: a.volume.unwrap_or(1.0), fade_in: a.fade_in.unwrap_or(0.0), fade_out: a.fade_out.unwrap_or(0.0) });
         }
-        let mut enc = media::spawn_encoder(out, self.doc.width, self.doc.height, self.doc.fps, &tracks, total as f64 / self.doc.fps as f64, q)?;
-        let mut si_in = enc.stdin.take().unwrap();
+        let cancelled = || ctl.is_some_and(|c| c.cancel.load(std::sync::atomic::Ordering::Relaxed));
+        let (device, fallback_reason, timings) = match self.render_on(&device, out, q, &tracks, ctl) {
+            Ok(t) => (device, None, t),
+            Err(Failure::Encoder(e)) if device != media::Device::Cpu && !cancelled() => {
+                let why = format!("{e:#}");
+                eprintln!("GPU 인코드 실패 — CPU로 처음부터 다시 렌더한다: {why}");
+                if let Some(c) = ctl {
+                    c.done.store(0, std::sync::atomic::Ordering::Relaxed);
+                }
+                let t = self.render_on(&media::Device::Cpu, out, q, &tracks, ctl).map_err(|f| match f {
+                    Failure::Encoder(e) | Failure::Other(e) => e,
+                })?;
+                (media::Device::Cpu, Some(why), t)
+            }
+            Err(Failure::Encoder(e) | Failure::Other(e)) => return Err(e),
+        };
+        Ok(Report { device, fallback_reason, timings })
+    }
+
+    /// 정한 장치로 처음부터 끝까지 한 번 렌더한다.
+    fn render_on(&self, device: &media::Device, out: &str, q: &crate::settings::Quality, tracks: &[media::AudioInput], ctl: Option<&Control>) -> std::result::Result<Timings, Failure> {
+        let total = self.doc.total_frames();
+        let mut t = Timings::default();
+        let mut enc = media::spawn_encoder(device, out, self.doc.width, self.doc.height, self.doc.fps, tracks, total as f64 / self.doc.fps as f64, q).map_err(Failure::Encoder)?;
         let mut prev: Option<Pixmap> = None;
         let mut done = 0u32;
         for si in 0..self.doc.scenes.len() {
@@ -1130,26 +1193,24 @@ impl Renderer {
             };
             let mut last = None;
             for n in 0..nf {
-                let cur = match dec.as_mut() {
-                    Some(d) => {
-                        let f = d.next()?;
-                        self.scene_frame(si, n, Some(&f))
-                    }
-                    None => self.scene_frame(si, n, None),
-                };
+                let t0 = Instant::now();
+                let f = dec.as_mut().map(|d| d.next()).transpose()?;
+                let t1 = Instant::now();
+                let cur = self.scene_frame(si, n, f.as_deref());
                 let pv = prev.take();
                 let out_f = self.transition(si, n, cur, || pv.clone());
                 prev = pv;
-                si_in.write_all(out_f.data())?;
+                let t2 = Instant::now();
+                enc.write(out_f.data()).map_err(Failure::Encoder)?;
+                t.decode += t1 - t0;
+                t.draw += t2 - t1;
+                t.encode += t2.elapsed();
                 last = Some(out_f);
                 done += 1;
                 if let Some(c) = ctl {
                     c.done.store(done, std::sync::atomic::Ordering::Relaxed);
                     if c.cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                        drop(si_in);
-                        let _ = enc.kill();
-                        let _ = enc.wait();
-                        anyhow::bail!("취소됨");
+                        return Err(anyhow::anyhow!("취소됨").into());
                     }
                 } else if done % 30 == 0 {
                     eprintln!("프레임 {done}/{total}");
@@ -1157,10 +1218,10 @@ impl Renderer {
             }
             prev = last;
         }
-        drop(si_in);
-        let st = enc.wait()?;
-        anyhow::ensure!(st.success(), "ffmpeg 인코드가 실패했다");
-        Ok(())
+        let t0 = Instant::now();
+        enc.finish().map_err(Failure::Encoder)?;
+        t.encode += t0.elapsed();
+        Ok(t)
     }
 }
 
@@ -1202,4 +1263,35 @@ fn grade(px: &mut [u8], w: usize, h: usize, g: &Grade) {
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn renderer() -> Renderer {
+        let doc = VideoDoc::parse(r##"{"version":1,"fps":30,"width":320,"height":568,"scenes":[{"id":"s1","seconds":1,"background":{"color":"#336699"}}]}"##).unwrap();
+        Renderer::new(doc, std::path::Path::new(".")).unwrap()
+    }
+
+    #[test]
+    fn gpu가_죽으면_cpu로_다시_돌지만_취소는_다시_돌지_않는다() {
+        let dir = std::env::temp_dir().join(format!("video-render-fallback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dead = media::Device::Gpu("/bin/false".into());
+        let q = crate::settings::Quality::default();
+
+        let out = dir.join("a.mp4");
+        let r = renderer().render_using(dead.clone(), &out.to_string_lossy(), &q, None).unwrap();
+        assert_eq!(r.device, media::Device::Cpu);
+        assert!(r.fallback_reason.is_some());
+        assert!(out.is_file());
+
+        let out = dir.join("b.mp4");
+        let ctl = Control::default();
+        ctl.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(renderer().render_using(dead, &out.to_string_lossy(), &q, Some(&ctl)).is_err());
+        assert!(!out.exists(), "취소한 렌더가 CPU로 다시 돌았다");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -37,9 +37,9 @@ fn tools() -> Value {
             "quality": {"description": "화질 단계 이름 또는 {name, x264Preset, crf} 객체. 기본 standard(veryfast, crf 16)", "oneOf": [{"type": "string", "enum": ["preview", "standard", "high"]}, {"type": "object"}]},
             "upload": {"type": "object", "description": "결과를 파일 저장소에 올린다", "properties": {"bucket": {"type": "string"}, "objectKey": {"type": "string"}}, "required": ["bucket", "objectKey"]},
             "sourceRunId": {"type": "string"}, "sourceStep": {"type": "string"}}), json!([]))},
-        {"name": "render_status", "description": "렌더 작업 하나의 상태(QUEUED·RENDERING·COMPLETED·FAILED·CANCELLED)·progress(0~1)·오류를 본다. COMPLETED면 videoUrl(REST 서버 기준 경로)과 result(렌더 시간·박자·파일)가 있다. 끝난 MP4의 이 PC 절대 경로는 result.file.path(크기 result.file.bytes) — 로컬 파일을 받는 다른 도구(영상 올리기 등)에 그대로 넘긴다. 파일은 엔진이 지우지 않는다(데이터 폴더 `renders/`).",
+        {"name": "render_status", "description": "렌더 작업 하나의 상태(QUEUED·RENDERING·COMPLETED·FAILED·CANCELLED)·progress(0~1)·오류를 본다. COMPLETED면 videoUrl(REST 서버 기준 경로)과 result(렌더 시간·박자·파일)가 있다. 끝난 MP4의 이 PC 절대 경로는 result.file.path(크기 result.file.bytes) — 로컬 파일을 받는 다른 도구(영상 올리기 등)에 그대로 넘긴다. 파일은 엔진이 지우지 않는다(데이터 폴더 `renders/`). result.encode{device: gpu|cpu, encoder, fallbackReason}는 무엇으로 인코드했는지, result.timings{decodeSeconds, drawSeconds, encodeSeconds}는 단계별로 기다린 시간이다.",
          "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}, "annotations": {"readOnlyHint": true}},
-        {"name": "job_status", "description": "렌더 작업을 여러 도구가 함께 쓰는 작업 조회 꼴로 본다 — {job_id, state(queued·running·done·failed·cancelled), progress(0~1), error?{cause,message}, result?}. 내용은 render_status와 같은 작업이고, done이면 result.file.path에 끝난 MP4의 이 PC 절대 경로가 있다.",
+        {"name": "job_status", "description": "렌더 작업을 여러 도구가 함께 쓰는 작업 조회 꼴로 본다 — {job_id, state(queued·running·done·failed·cancelled), progress(0~1), error?{cause,message}, result?}. 내용은 render_status와 같은 작업이고, done이면 result.file.path에 끝난 MP4의 이 PC 절대 경로, result.encode·result.timings에 인코드 장치(gpu|cpu)와 단계별 시간이 있다.",
          "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}, "annotations": {"readOnlyHint": true}},
         {"name": "render_list", "description": "렌더 작업 목록(최근 것이 앞). status로 거른다.",
          "inputSchema": {"type": "object", "properties": {"status": {"type": "string", "enum": ["QUEUED", "RENDERING", "COMPLETED", "FAILED", "CANCELLED"]}}}, "annotations": {"readOnlyHint": true}},
@@ -223,6 +223,7 @@ pub fn handle(ctx: &Ctx, msg: &Value) -> Option<Value> {
 /// 표준입출력 MCP — 줄마다 JSON-RPC 한 개.
 pub fn stdio(ctx: &Ctx) -> anyhow::Result<()> {
     use std::io::{BufRead, Write};
+    crate::media::warm_device();
     let out = std::io::stdout();
     for line in std::io::stdin().lock().lines() {
         let line = line?;

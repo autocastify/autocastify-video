@@ -738,3 +738,73 @@ fn bad_count_spans_chart_and_ambient_are_rejected_and_layer_is_gone() {
     let (code, _, _) = run(&d, &["validate", &write(&d, "layer.json", &doc(json!({}), json!([lay])))]);
     assert_ne!(code, 0, "layer는 받지 않는다");
 }
+
+/// 가짜 ffmpeg — NVENC 요청만 `on_nvenc`(sh)로 처리하고 나머지는 진짜에 넘긴다. GPU 없는 기계에서 GPU 길을 가른다.
+fn fake_ffmpeg(dir: &Path, name: &str, on_nvenc: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join("ffmpeg")).find(|p| p.is_file()).unwrap();
+    let bin = dir.join(name);
+    std::fs::create_dir_all(&bin).unwrap();
+    let f = bin.join("ffmpeg");
+    let script = format!("#!/bin/sh\nREAL='{}'\ncase \" $* \" in *' h264_nvenc '*)\n{on_nvenc}\n;; esac\nexec \"$REAL\" \"$@\"\n", real.display());
+    std::fs::write(&f, script).unwrap();
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+/// NVENC 인자를 libx264로 바꿔 진짜 ffmpeg로 인코드한다(「되는 GPU」 흉내).
+const NVENC_AS_X264: &str = r#"n=$#
+while [ $n -gt 0 ]; do
+  a="$1"; shift; n=$((n-1))
+  case "$a" in
+    h264_nvenc) set -- "$@" libx264 ;;
+    -tune|-rc|-cq|-b:v) shift; n=$((n-1)) ;;
+    p[1-7]) set -- "$@" ultrafast ;;
+    *) set -- "$@" "$a" ;;
+  esac
+done"#;
+
+fn render_with_path(dir: &Path, doc: &str, bins: &[PathBuf], force_cpu: bool) -> Value {
+    let mut paths = bins.to_vec();
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let mut c = Command::new(bin());
+    c.args(["render", doc, "-o", "out.mp4"]).current_dir(dir).env("PATH", std::env::join_paths(paths).unwrap()).env_remove("VIDEO_FORCE_CPU");
+    if force_cpu {
+        c.env("VIDEO_FORCE_CPU", "1");
+    }
+    let o = c.output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    serde_json::from_str(String::from_utf8_lossy(&o.stdout).lines().last().unwrap()).unwrap()
+}
+
+#[test]
+fn nvenc를_못_하는_첫_ffmpeg를_건너뛰고_강제_cpu는_재지_않는다() {
+    let d = workdir("gpu-pick");
+    let p = write(&d, "doc.json", &doc(json!({}), json!([text_scene("s1", json!({"seconds": 1}), "가")])));
+    let none = fake_ffmpeg(&d, "no-nvenc", "exit 1");
+    let ok = fake_ffmpeg(&d, "nvenc", NVENC_AS_X264);
+
+    let gpu = render_with_path(&d, &p, &[none.clone(), ok.clone()], false);
+    assert_eq!(gpu["encode"], json!({"device": "gpu", "encoder": "h264_nvenc", "fallbackReason": null}));
+    assert!(gpu["timings"]["encodeSeconds"].as_f64().unwrap() > 0.0);
+    let (_, a, _) = run(&d, &["inspect", "out.mp4"]);
+
+    let cpu = render_with_path(&d, &p, &[none, ok], true);
+    assert_eq!(cpu["encode"], json!({"device": "cpu", "encoder": "libx264", "fallbackReason": null}));
+    let (_, b, _) = run(&d, &["inspect", "out.mp4"]);
+    assert_eq!(a["streams"], b["streams"]);
+}
+
+#[test]
+fn gpu_인코드가_도중에_죽으면_cpu로_끝내고_까닭을_남긴다() {
+    let d = workdir("gpu-die");
+    let p = write(&d, "doc.json", &doc(json!({}), json!([text_scene("s1", json!({"seconds": 1}), "가")])));
+    // 재기(lavfi 입력)는 통과시키고 실제 렌더(파이프 입력)에서 죽는다.
+    let die = format!("case \" $* \" in *' lavfi '*) ;; *) head -c 1000000 >/dev/null; echo 'gpu boom' >&2; exit 1 ;; esac\n{NVENC_AS_X264}");
+    let bin = fake_ffmpeg(&d, "dies", &die);
+    let v = render_with_path(&d, &p, &[bin], false);
+    assert_eq!(v["encode"]["device"], "cpu");
+    assert!(v["encode"]["fallbackReason"].as_str().unwrap().contains("gpu boom"), "{v}");
+    let (_, i, _) = run(&d, &["inspect", "out.mp4"]);
+    assert_eq!(i["streams"][0]["nb_read_frames"], "30");
+}

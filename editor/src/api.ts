@@ -156,6 +156,8 @@ export interface RenderJob {
   status: 'QUEUED' | 'RENDERING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
   videoUrl?: string;
   error?: string | null;
+  /** 끝난 작업의 결과 — `encode`는 이 필드가 생기기 전의 작업에는 없다. */
+  result?: { renderSeconds?: number; encode?: { device: 'gpu' | 'cpu' } } | null;
 }
 
 const wait = (ms: number, signal: AbortSignal): Promise<void> =>

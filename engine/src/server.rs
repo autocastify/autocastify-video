@@ -440,6 +440,7 @@ pub fn serve_background(ctx: Arc<Ctx>, rest_port: u16, mcp_port: Option<u16>) ->
             }
         });
     }
+    crate::media::warm_device();
     let allow = Allow::from_env();
     match editor_dir() {
         Some(d) => eprintln!("편집기 http://127.0.0.1:{}/ ({})", rest.local_addr()?.port(), d.display()),

@@ -1,7 +1,9 @@
 //! ffmpeg/ffprobe 입출력 — 디코드(rawvideo 파이프)·인코드·검사.
 use anyhow::{bail, Context, Result};
-use std::io::Read;
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// 소재 길이(초). 이미지는 None.
 pub fn probe_duration(path: &str) -> Result<f64> {
@@ -116,8 +118,147 @@ pub fn audio_filter(tracks: &[AudioInput], total: f64) -> String {
     parts.join(";")
 }
 
-/// libx264 인코더(rawvideo RGBA 파이프) + 소리 트랙 섞기(aac). 트랙이 없으면 무음 영상.
-pub fn spawn_encoder(out: &str, w: u32, h: u32, fps: u32, audio: &[AudioInput], total: f64, q: &crate::settings::Quality) -> Result<Child> {
+/// 인코드 장치 — CPU(libx264, `PATH`의 첫 ffmpeg) 또는 NVENC가 실제로 되는 ffmpeg.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Device {
+    Cpu,
+    Gpu(PathBuf),
+}
+
+impl Device {
+    /// 결과에 남기는 (장치, 인코더) 이름.
+    pub fn names(&self) -> (&'static str, &'static str) {
+        match self {
+            Device::Cpu => ("cpu", "libx264"),
+            Device::Gpu(_) => ("gpu", "h264_nvenc"),
+        }
+    }
+}
+
+/// 재기 한 번의 제한 시간 — 넘으면 「안 된다」.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+const PROBE_FRAMES: u32 = 5;
+
+/// 이 프로세스가 쓸 인코드 장치. 처음 한 번만 재고 기억한다(재는 중에 부르면 기다린다).
+/// `VIDEO_FORCE_CPU=1`(시험·계측용)이면 재지 않는다.
+pub fn device() -> Device {
+    static DEVICE: OnceLock<Device> = OnceLock::new();
+    DEVICE
+        .get_or_init(|| {
+            if std::env::var("VIDEO_FORCE_CPU").is_ok_and(|v| v == "1") {
+                return Device::Cpu;
+            }
+            first_working(candidates(std::env::var_os("PATH")), nvenc_works)
+        })
+        .clone()
+}
+
+/// 서버가 뜰 때 뒤에서 재어 둔다.
+pub fn warm_device() {
+    std::thread::spawn(device);
+}
+
+/// 재 볼 ffmpeg — `PATH`의 순서대로, 그다음 `/usr/bin/ffmpeg`. 같은 파일은 한 번만.
+fn candidates(path: Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    let dirs = path.map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for f in dirs.into_iter().map(|d| d.join("ffmpeg")).chain([PathBuf::from("/usr/bin/ffmpeg")]) {
+        let Ok(real) = std::fs::canonicalize(&f) else { continue };
+        if !seen.contains(&real) {
+            seen.push(real);
+            out.push(f);
+        }
+    }
+    out
+}
+
+fn first_working(list: Vec<PathBuf>, works: impl Fn(&Path) -> bool) -> Device {
+    list.into_iter().find(|f| works(f)).map_or(Device::Cpu, Device::Gpu)
+}
+
+/// 검지 않은 1080x1920 프레임 몇 장을 실제로 `h264_nvenc`로 인코드해, 종료 코드 0이고 프레임 수가 맞아야 「된다」.
+fn nvenc_works(ffmpeg: &Path) -> bool {
+    let out = std::env::temp_dir().join(format!("video-nvenc-probe-{}.mp4", std::process::id()));
+    let child = Command::new(ffmpeg)
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1080x1920:rate=30", "-frames:v", &PROBE_FRAMES.to_string(), "-c:v", "h264_nvenc", "-pix_fmt", "yuv420p"])
+        .arg(&out)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else { return false };
+    let t0 = Instant::now();
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st.success(),
+            Ok(None) if t0.elapsed() < PROBE_TIMEOUT => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let ok = ok
+        && Command::new("ffprobe")
+            .args(["-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
+            .arg(&out)
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == PROBE_FRAMES.to_string());
+    let _ = std::fs::remove_file(&out);
+    ok
+}
+
+/// 인코더 프로세스(rawvideo RGBA 파이프). 실패하면 ffmpeg가 남긴 까닭을 오류에 싣는다.
+pub struct Encoder {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stderr: Option<std::thread::JoinHandle<String>>,
+}
+
+impl Encoder {
+    pub fn write(&mut self, frame: &[u8]) -> Result<()> {
+        let Some(si) = self.stdin.as_mut() else { bail!("ffmpeg 인코드 파이프가 닫혔다") };
+        match si.write_all(frame) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(self.failure(Some(e.to_string()))),
+        }
+    }
+
+    /// 파이프를 닫고 마감을 기다린다.
+    pub fn finish(&mut self) -> Result<()> {
+        self.stdin = None;
+        if self.child.wait()?.success() {
+            Ok(())
+        } else {
+            Err(self.failure(None))
+        }
+    }
+
+    fn failure(&mut self, write_error: Option<String>) -> anyhow::Error {
+        self.stdin = None;
+        let status = self.child.wait().map(|s| s.to_string()).unwrap_or_else(|e| e.to_string());
+        let log = self.stderr.take().and_then(|h| h.join().ok()).unwrap_or_default();
+        let lines: Vec<&str> = log.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let why = if lines.is_empty() { write_error.unwrap_or_default() } else { lines[lines.len().saturating_sub(3)..].join(" / ") };
+        anyhow::anyhow!("ffmpeg 인코드가 실패했다({status}) {why}")
+    }
+}
+
+impl Drop for Encoder {
+    /// 마감하지 않고 버리면(취소·그리기 오류) 프로세스를 끝낸다.
+    fn drop(&mut self) {
+        if self.stdin.take().is_some() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// 인코더를 띄운다 — 소리 트랙 섞기(aac). 트랙이 없으면 무음 영상.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_encoder(device: &Device, out: &str, w: u32, h: u32, fps: u32, audio: &[AudioInput], total: f64, q: &crate::settings::Quality) -> Result<Encoder> {
     let mut args: Vec<String> = ["-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"].iter().map(|s| s.to_string()).collect();
     args.extend([format!("{w}x{h}"), "-r".into(), fps.to_string(), "-i".into(), "-".into()]);
     for t in audio {
@@ -126,8 +267,26 @@ pub fn spawn_encoder(out: &str, w: u32, h: u32, fps: u32, audio: &[AudioInput], 
     if !audio.is_empty() {
         args.extend(["-filter_complex".into(), audio_filter(audio, total), "-map".into(), "0:v".into(), "-map".into(), "[aout]".into(), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
     }
-    args.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", &q.x264_preset, "-crf", &q.crf.to_string(), "-movflags", "+faststart", out].iter().map(|s| s.to_string()));
-    Command::new("ffmpeg").args(&args).stdin(Stdio::piped()).spawn().context("ffmpeg 인코드 실행 실패")
+    let program = match device {
+        Device::Cpu => {
+            args.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", &q.x264_preset, "-crf", &q.crf.to_string()].map(String::from));
+            Path::new("ffmpeg")
+        }
+        Device::Gpu(path) => {
+            args.extend(["-c:v", "h264_nvenc", "-pix_fmt", "yuv420p", "-preset", q.nvenc_preset(), "-tune", "hq", "-rc", "vbr", "-cq", &q.nvenc_cq().to_string(), "-b:v", "0"].map(String::from));
+            path.as_path()
+        }
+    };
+    args.extend(["-movflags", "+faststart", out].map(String::from));
+    let mut child = Command::new(program).args(&args).stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().context("ffmpeg 인코드 실행 실패")?;
+    let mut err = child.stderr.take().unwrap();
+    // 파이프가 차서 ffmpeg가 멈추지 않게 따로 읽는다.
+    let stderr = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = err.read_to_end(&mut b);
+        String::from_utf8_lossy(&b).into_owned()
+    });
+    Ok(Encoder { stdin: child.stdin.take(), child, stderr: Some(stderr) })
 }
 
 /// 결과 검사: 코덱·해상도·fps·프레임 수·길이.
@@ -315,6 +474,21 @@ pub fn detect_anomalies(path: &str, duration: f64) -> Result<(Vec<(f64, f64)>, V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 처음_되는_ffmpeg를_고르고_없으면_cpu다() {
+        let list = vec![PathBuf::from("/a/ffmpeg"), PathBuf::from("/b/ffmpeg")];
+        assert_eq!(first_working(list.clone(), |f| f.starts_with("/b")), Device::Gpu("/b/ffmpeg".into()));
+        assert_eq!(first_working(list, |_| false), Device::Cpu);
+    }
+
+    #[test]
+    fn 실행할_수_없는_ffmpeg는_안_되는_것이다() {
+        assert!(!nvenc_works(Path::new("/nonexistent/ffmpeg")));
+        assert!(!nvenc_works(Path::new("/bin/false")));
+        // 0으로 끝나도 프레임이 없으면 안 된다.
+        assert!(!nvenc_works(Path::new("/bin/true")));
+    }
 
     #[test]
     fn 캐시_폴더는_환경이_정한_곳을_따른다() {

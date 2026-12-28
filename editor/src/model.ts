@@ -170,6 +170,12 @@ export function anomalyLine(anomalies: Array<{ start: number }>): string | null 
   return `검은·멈춘 구간 의심 ${anomalies.length}곳 (${times}${anomalies.length > 3 ? ' …' : ''})`;
 }
 
+/** 「GPU 12초」 — 무엇으로 얼마나 걸려 렌더했는지. 결과에 `encode`가 없는 옛 작업은 null이다. */
+export function encodeLine(result: { renderSeconds?: number; encode?: { device: 'gpu' | 'cpu' } } | null | undefined): string | null {
+  if (!result?.encode || result.renderSeconds === undefined) return null;
+  return `${result.encode.device.toUpperCase()} ${Math.round(result.renderSeconds)}초`;
+}
+
 /** 박스를 화면 비율(%)로 바꾼다. */
 export function boxToPercent(box: Box, width: number, height: number): { left: string; top: string; width: string; height: string } {
   return { left: `${(box.x / width) * 100}%`, top: `${(box.y / height) * 100}%`, width: `${(box.w / width) * 100}%`, height: `${(box.h / height) * 100}%` };

@@ -71,6 +71,22 @@ impl Quality {
         }
     }
 
+    /// GPU(h264_nvenc)의 단계 — x264 preset이 느릴수록 높은 단계.
+    pub fn nvenc_preset(&self) -> &'static str {
+        match self.x264_preset.as_str() {
+            "ultrafast" | "superfast" => "p1",
+            "veryfast" | "faster" | "fast" => "p4",
+            "medium" => "p5",
+            "slow" => "p6",
+            _ => "p7",
+        }
+    }
+
+    /// GPU의 `cq` — `crf` 값을 그대로 쓴다(0은 NVENC에서 「자동」이라 1). SSIM으로 맞춰 본 값이 아니다(docs/design.md §18).
+    pub fn nvenc_cq(&self) -> u32 {
+        self.crf.max(1)
+    }
+
     pub fn to_json(&self) -> Value {
         json!({"name": self.name, "x264Preset": self.x264_preset, "crf": self.crf})
     }

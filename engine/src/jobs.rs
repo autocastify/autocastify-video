@@ -341,10 +341,11 @@ impl Jobs {
         let out = self.mp4_path(id);
         let r = Renderer::new(doc, &self.base).map_err(|e| format!("{e:#}"))?;
         let t0 = std::time::Instant::now();
-        r.render_with(&out.to_string_lossy(), q, Some(ctl)).map_err(|e| format!("{e:#}"))?;
+        let report = r.render_with(&out.to_string_lossy(), q, Some(ctl)).map_err(|e| format!("{e:#}"))?;
         let el = t0.elapsed().as_secs_f64();
         let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
         let mut result = json!({"videoSeconds": secs, "renderSeconds": el, "realtimeFactor": secs / el, "bytes": size, "beats": beats});
+        report.add_to(&mut result);
         if let Some(u) = upload {
             result["file"] = crate::ops::upload_file(&self.storage, &u.bucket, &u.object_key, &out).map_err(|e| format!("파일 저장소 업로드 실패: {e}"))?;
         }

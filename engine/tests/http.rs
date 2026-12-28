@@ -238,6 +238,8 @@ fn render_submit_status_video_inspection_and_upload() {
     let done = wait_done(&sv, &id);
     assert_eq!(done["status"], json!("COMPLETED"), "{done}");
     assert_eq!(done["progress"], json!(1.0));
+    assert!(matches!(done["result"]["encode"]["device"].as_str(), Some("cpu" | "gpu")), "{done}");
+    assert!(done["result"]["timings"]["drawSeconds"].as_f64().is_some(), "{done}");
     assert_eq!(done["result"]["file"]["id"], json!("fake-file-id"));
     assert!(done["result"]["file"]["contentUrl"].as_str().unwrap().ends_with("/files/fake-file-id/content"));
     // 끝난 MP4의 이 PC 절대 경로 — 업로드 필드 옆에 합쳐지고, 그 파일이 실제로 열리며 결과 검사·영상 응답과 같은 파일이다.

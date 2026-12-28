@@ -9,7 +9,7 @@ import { ChatPanel } from './ChatPanel.js';
 import { Monitor } from './Monitor.js';
 import { TimelinePanel } from './TimelinePanel.js';
 import { editorKeys, isEngineDown, revertDocument, sendMessage, useChat, useEngineStatus, useAnomalies, useFrame, usePreviewRender, useSettings, useThreads, useTimeline } from './api.js';
-import { anomalyLine, settingsLine, type Pick } from './model.js';
+import { anomalyLine, encodeLine, settingsLine, type Pick } from './model.js';
 
 const newThreadId = (): string => `v-${crypto.randomUUID()}`;
 
@@ -62,6 +62,7 @@ export function VideoEditor() {
   // 미리보기 영상 — 판마다 엔진이 미리보기 화질로 한 번 렌더하고, 끝나면 그 MP4를 소리와 함께 튼다. 그 전에는 프레임 그림으로 보인다.
   const preview = usePreviewRender(documentId && engineUp ? documentId : null, version);
   const videoUrl = preview.data?.videoUrl;
+  const encodeText = encodeLine(preview.data?.result);
   const anomalies = useAnomalies(preview.data?.id ?? null);
   const anomalyText = anomalyLine(anomalies.data ?? []);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -161,6 +162,7 @@ export function VideoEditor() {
         <b>{title}</b>
         {version ? <span className="ve-chip">{version}판</span> : <span className="ve-chip">아직 판 없음</span>}
         {settings.data ? <span className="ve-chip" data-testid="ve-settings">{settingsLine(settings.data)}</span> : null}
+        {encodeText ? <span className="ve-chip" data-testid="ve-encode">{encodeText}</span> : null}
         {anomalyText ? <span className="ve-chip" data-testid="ve-anomalies">{anomalyText}</span> : null}
         <span className="ve-sp" />
         {picks.length ? <span className="ve-chip">고른 곳 {picks.length}</span> : null}
