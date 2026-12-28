@@ -5,7 +5,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { server } from './mocks.js';
 import { VideoEditor } from './VideoEditor.js';
 
@@ -212,6 +212,59 @@ describe('영상 편집기', () => {
     await waitFor(() => expect(sent).toHaveLength(1));
     const body = sent[0] as { selections: Array<Record<string, unknown>> };
     expect(body.selections[0]).toMatchObject({ box: { x: 60, y: 800, w: 960, h: 240 } });
+  });
+
+  it('목록을 10초마다 다시 읽고, 줄기 없는 문서를 고르면 그 문서의 타임라인과 미리보기가 보인다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      serve({ up: true, withVideo: false });
+      const threads: unknown[] = [];
+      server.use(
+        http.get('/video/apis/editor/threads', () => HttpResponse.json(threads)),
+        http.get('/video/apis/editor/threads/d-d1/messages', () => HttpResponse.json({ running: false, documentId: 'd1', version: 2, messages: [] })),
+      );
+      renderEditor();
+      await waitFor(() => expect(screen.getByLabelText('영상 편집 말')).toBeEnabled());
+      expect(screen.queryByRole('option', { name: '밖에서 만든 영상' })).toBeNull();
+      threads.push({ thread: 'd-d1', documentId: 'd1', title: '밖에서 만든 영상', messages: 0, updatedAt: '2026-12-06T00:00:00Z' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await screen.findByRole('option', { name: '밖에서 만든 영상' });
+      fireEvent.change(screen.getByLabelText('영상 고르기'), { target: { value: 'd-d1' } });
+      expect(await screen.findByTitle(/s1\/title/)).toBeInTheDocument();
+      const monitor = await screen.findByTestId('ve-screen');
+      await waitFor(() => expect(monitor.querySelector('img')).not.toBeNull());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('모델을 못 부르면 까닭을 보이고 보내기를 막으며, 되면 새로 고치지 않아도 풀린다', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const sent: unknown[] = [];
+      serve({ up: true, withVideo: true, sent });
+      let ready = false;
+      server.use(http.get('/video/apis/editor/engine', () => HttpResponse.json({ up: true, modelReady: ready, modelReason: ready ? null : 'AI 앱에 닿지 않는다' })));
+      renderEditor();
+      expect(await screen.findByText('AI 앱에 닿지 않는다')).toBeInTheDocument();
+      const input = screen.getByLabelText('영상 편집 말');
+      fireEvent.change(input, { target: { value: '키워 줘' } });
+      expect(screen.getByRole('button', { name: '보내기' })).toBeDisabled();
+      fireEvent.keyDown(input, { key: 'Enter' });
+      // 타임라인·미리보기는 그대로다.
+      expect(await screen.findByTitle(/s1\/title/)).toBeInTheDocument();
+      const monitor = await screen.findByTestId('ve-screen');
+      await waitFor(() => expect(monitor.querySelector('img')).not.toBeNull());
+      expect(sent).toHaveLength(0);
+
+      ready = true;
+      await vi.advanceTimersByTimeAsync(10_000);
+      await waitFor(() => expect(screen.getByRole('button', { name: '보내기' })).toBeEnabled());
+      expect(screen.queryByText('AI 앱에 닿지 않는다')).toBeNull();
+      expect(input).toHaveValue('키워 줘');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('/apps/video/ 같은 대신 전달 아래에서도 말·타임라인·프레임·영상 요청이 그 아래로 간다', async () => {

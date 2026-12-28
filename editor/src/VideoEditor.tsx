@@ -35,7 +35,8 @@ export function VideoEditor() {
   const [thread, setThread] = useThreadParam(fallbackThread);
 
   const engine = useEngineStatus();
-  const engineUp = engine.data === true;
+  const engineUp = engine.data?.up === true;
+  const modelBlocked = engineUp && engine.data?.modelReady === false ? (engine.data.modelReason ?? '지금은 AI 모델을 부를 수 없다.') : null;
   const threads = useThreads();
   const chat = useChat(thread);
   const messages = chat.data?.messages ?? [];
@@ -201,6 +202,7 @@ export function VideoEditor() {
           messages={messages}
           running={running}
           engineUp={engineUp}
+          modelBlocked={modelBlocked}
           picks={picks}
           text={text}
           now={now}

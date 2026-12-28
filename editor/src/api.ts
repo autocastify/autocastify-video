@@ -73,23 +73,31 @@ export const editorKeys = {
   frame: (doc: string | null, version: number | null, at: number) => ['video-editor', 'frame', doc, version, at] as const,
 };
 
+/** 엔진 상태와 모델을 부를 수 있는지다. `modelReady`를 모르는 엔진의 응답은 되는 것으로 본다. */
+export interface EngineStatus {
+  up: boolean;
+  modelReady?: boolean;
+  modelReason?: string | null;
+}
+
 /** 영상 엔진이 떠 있는가 — 연동 앱이 대신 확인한다. 연동 앱을 못 부르면 꺼진 것으로 본다. */
 export function useEngineStatus() {
   return useQuery({
     queryKey: editorKeys.engine,
     refetchInterval: 10_000,
-    queryFn: async () => {
+    queryFn: async (): Promise<EngineStatus> => {
       try {
-        return (await requestJson<{ up: boolean }>(`${EDITOR}/engine`)).up;
+        return await requestJson<EngineStatus>(`${EDITOR}/engine`);
       } catch {
-        return false;
+        return { up: false };
       }
     },
   });
 }
 
+/** 영상 목록 — 채팅 밖에서 만든 문서도 나오도록 10초마다 다시 읽는다. */
 export function useThreads() {
-  return useQuery({ queryKey: editorKeys.threads, queryFn: () => requestJson<ThreadSummary[]>(`${EDITOR}/threads`) });
+  return useQuery({ queryKey: editorKeys.threads, refetchInterval: 10_000, queryFn: () => requestJson<ThreadSummary[]>(`${EDITOR}/threads`) });
 }
 
 /** 대화 말 — AI가 일하는 동안(`running`) 1.5초마다 다시 읽는다. */

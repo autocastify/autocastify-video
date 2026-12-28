@@ -36,14 +36,14 @@ flowchart LR
 
 | 메서드·경로 | 뜻 |
 |---|---|
-| `GET /video/apis/editor/engine` | `{up:true, model:"<호출 상대 한 줄>"}` — 키 값은 없다 |
-| `GET /video/apis/editor/threads` | 대화 줄기 목록(최근 순) |
+| `GET /video/apis/editor/engine` | `{up:true, model:"<호출 상대 한 줄>", modelReady, modelReason}` — 키 값은 없다 |
+| `GET /video/apis/editor/threads` | 영상 목록 — 대화 줄기와 줄기 없는 문서(최근 순) |
 | `GET /video/apis/editor/threads/<줄기>/messages?after=<n>` | `{running, documentId, version, messages[]}` — AI가 일하는 동안 `running` |
-| `POST /video/apis/editor/threads/<줄기>/messages` | `{text, at?, selections?[]}` → **202** `{accepted, messageId}`. 일하는 중이면 409 `EDITOR_BUSY`, 모델 설정이 없으면 400 `MODEL_NOT_CONFIGURED` |
+| `POST /video/apis/editor/threads/<줄기>/messages` | `{text, at?, selections?[]}` → **202** `{accepted, messageId}`. 일하는 중이면 409 `EDITOR_BUSY`, 모델 설정이 없으면 400 `MODEL_NOT_CONFIGURED`, AI 앱에 안 닿으면 409 `MODEL_UNAVAILABLE`, 없는 문서의 문서 줄기면 404 `DOCUMENT_NOT_FOUND`(읽기도) |
 
 대화는 `<데이터 폴더>/editor/threads/<줄기>.jsonl`에 말 한 줄씩 쌓인다(말 번호는 줄기 안에서 1부터).
 
-### 줄기 없는 문서도 목록에 (구현 전 — 2026-12-29 설계)
+### 줄기 없는 문서도 목록에
 
 문서는 채팅 말고 MCP·HTTP·CLI로도 생긴다. 그런 문서는 대화 줄기가 없어 「영상 고르기」에 안 나왔다. 엔진이 목록을 합쳐서 내고, 화면은 고르는 방법을 바꾸지 않는다.
 
@@ -54,11 +54,11 @@ flowchart LR
 - **판**: 말 목록의 `version`은 저장소의 최신 판이다(모든 줄기). 문서를 못 읽을 때만 마지막 결과 말의 판을 쓴다. 채팅 밖에서 쌓은 판이 있어도 AI에게 가는 「최신 n판」과 전후 비교가 맞는다.
 - 화면은 목록을 10초마다 다시 읽는다. 편집기를 열어 둔 채 MCP로 만든 문서도 나온다.
 
-### 모델을 못 부르면 보내기 전에 보인다 (구현 전 — 2026-12-29 설계)
+### 모델을 못 부르면 보내기 전에 보인다
 
 `GET …/editor/engine`에 `modelReady`(참·거짓)와 `modelReason`(못 부르는 까닭, 되면 `null`)을 더한다.
 
-| 호출 상대 | 되는 조건 |
+| 호출 상대(아래 「모델 호출 상대」) | 되는 조건 |
 |---|---|
 | `anthropic` | 키가 있다. 키가 맞는지는 부르지 않고는 모르므로 확인하지 않는다 |
 | `autocast` | AI 앱 주소에 TCP로 닿는다(0.5초까지 기다린다). 앱 안의 모델 설정은 확인하지 않는다 |
@@ -74,6 +74,8 @@ flowchart LR
 | `autocast` | 오토캐스티파이 AI 앱 `POST {AUTOCAST_AI_URL}/ai/apis/chats/tool-turn`. provider·모델은 AI 앱 설정이 정한다. 사용량 기록 이름은 「콘솔 영상 편집기」 |
 | `anthropic` | 모델 API(Messages) 직접. `curl`로 부른다(키가 프로세스 목록에 보이지 않게 설정을 표준입력으로 넘긴다) |
 | (안 줌) | 키가 있으면 `anthropic`, 없으면 `autocast` |
+
+말을 받기 전에 상대를 부를 수 있는지 본다(위 「모델을 못 부르면 보내기 전에 보인다」).
 
 🔴 **키는 환경에서만 읽는다.** 코드·문서·로그·`/editor/engine` 응답에 없다.
 

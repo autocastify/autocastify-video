@@ -4,6 +4,7 @@
 use crate::editor_frames::{self as frames, Selection};
 use crate::editor_model::{self as model, ModelCfg};
 use crate::ops::{self, Ctx};
+use crate::store::Store;
 use crate::util::{now_iso, ApiError, ApiResult};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -118,6 +119,11 @@ fn valid_thread(t: &str) -> ApiResult<()> {
     Ok(())
 }
 
+/// 문서 줄기(`d-<문서 id>`)가 묶인 문서 — 파일이 없어도 읽을 수 있고, AI가 다른 문서를 만들어도 바뀌지 않는다.
+fn bound_doc(thread: &str) -> Option<&str> {
+    thread.strip_prefix("d-")
+}
+
 impl Editor {
     pub fn new(data: &Path) -> Editor {
         let dir = data.join("editor");
@@ -156,9 +162,11 @@ impl Editor {
         self.running.lock().unwrap().contains(thread)
     }
 
-    /// 대화 줄기 목록 — 최근 말 순.
-    pub fn threads(&self) -> ApiResult<Value> {
-        let mut rows: Vec<(std::time::SystemTime, Value)> = vec![];
+    /// 대화 줄기 목록 — 말이 있는 줄기에, 어느 줄기의 지금 문서도 아닌 문서를 더해 최근 순으로.
+    pub fn threads(&self, store: &Store) -> ApiResult<Value> {
+        let docs = store.list()?.as_array().cloned().unwrap_or_default();
+        let mut rows: Vec<Value> = vec![];
+        let mut shown: HashSet<String> = HashSet::new();
         for e in std::fs::read_dir(self.dir.join("threads")).map_err(ApiError::internal)?.flatten() {
             let p = e.path();
             if p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
@@ -169,21 +177,43 @@ impl Editor {
             if msgs.is_empty() {
                 continue;
             }
-            let document_id = msgs.iter().rev().find_map(|m| m["documentId"].as_str().map(String::from));
-            let title: String = msgs.iter().find(|m| m["role"] == "user" && m["kind"] == "text").and_then(|m| m["content"].as_str()).unwrap_or("").chars().take(60).collect();
+            let (document_id, title) = match bound_doc(&thread) {
+                Some(id) => {
+                    let Some(doc) = docs.iter().find(|d| d["id"] == id) else { continue };
+                    (Some(id.to_string()), doc["name"].as_str().unwrap_or(id).to_string())
+                }
+                None => (
+                    msgs.iter().rev().find_map(|m| m["documentId"].as_str().map(String::from)),
+                    msgs.iter().find(|m| m["role"] == "user" && m["kind"] == "text").and_then(|m| m["content"].as_str()).unwrap_or("").chars().take(60).collect(),
+                ),
+            };
             let updated = msgs.last().and_then(|m| m["createdAt"].as_str()).unwrap_or("").to_string();
-            let mtime = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-            rows.push((mtime, json!({"thread": thread, "documentId": document_id, "title": title, "messages": msgs.len(), "updatedAt": updated})));
+            shown.extend(document_id.clone());
+            rows.push(json!({"thread": thread, "documentId": document_id, "title": title, "messages": msgs.len(), "updatedAt": updated}));
         }
-        rows.sort_by(|a, b| b.0.cmp(&a.0));
-        Ok(Value::Array(rows.into_iter().map(|r| r.1).collect()))
+        for d in &docs {
+            let Some(id) = d["id"].as_str().filter(|id| !shown.contains(*id)) else { continue };
+            rows.push(json!({"thread": format!("d-{id}"), "documentId": id, "title": d["name"], "messages": 0, "updatedAt": d["updatedAt"]}));
+        }
+        rows.sort_by(|a, b| b["updatedAt"].as_str().cmp(&a["updatedAt"].as_str()));
+        Ok(Value::Array(rows))
     }
 
-    /// 대화 줄기의 말 — `after`보다 나중 것만.
-    pub fn list(&self, thread: &str, after: u64) -> ApiResult<Value> {
+    /// 대화 줄기의 말 — `after`보다 나중 것만. `version`은 저장소의 최신 판이고, 문서를 못 읽을 때만 마지막 결과 말의 판이다.
+    pub fn list(&self, store: &Store, thread: &str, after: u64) -> ApiResult<Value> {
         let rows = self.read(thread)?;
-        let document_id = rows.iter().rev().find_map(|m| m["documentId"].as_str().map(String::from));
-        let version = rows.iter().rev().find(|m| m["kind"] == "result").and_then(|m| m["payload"]["version"].as_u64());
+        let document_id = match bound_doc(thread) {
+            Some(id) => {
+                store.history(id)?;
+                Some(id.to_string())
+            }
+            None => rows.iter().rev().find_map(|m| m["documentId"].as_str().map(String::from)),
+        };
+        let version = document_id
+            .as_deref()
+            .and_then(|d| store.history(d).ok())
+            .and_then(|h| h["latest"].as_u64())
+            .or_else(|| rows.iter().rev().find(|m| m["kind"] == "result").and_then(|m| m["payload"]["version"].as_u64()));
         let messages: Vec<Value> = rows.into_iter().filter(|m| m["id"].as_u64().unwrap_or(0) > after).collect();
         Ok(json!({"running": self.is_running(thread), "documentId": document_id, "version": version, "messages": messages}))
     }
@@ -193,11 +223,12 @@ impl Editor {
 pub fn send(ctx: &Arc<Ctx>, thread: &str, req: SendReq) -> ApiResult<Value> {
     let ed = &ctx.editor;
     valid_thread(thread)?;
-    ed.cfg.ready().map_err(|m| ApiError::bad("MODEL_NOT_CONFIGURED", m))?;
+    // 없는 문서의 문서 줄기는 여기서 404다.
+    let start_doc = ed.list(&ctx.store, thread, 0)?["documentId"].as_str().map(String::from);
+    ed.cfg.ready()?;
     if !ed.running.lock().unwrap().insert(thread.to_string()) {
         return Err(ApiError::conflict("EDITOR_BUSY", "이 영상은 AI가 아직 일하는 중이다"));
     }
-    let start_doc = ed.list(thread, 0).ok().and_then(|l| l["documentId"].as_str().map(String::from));
     let saved = match ed.save(thread, start_doc.as_deref(), "user", "text", &req.text, json!({"selections": req.selections, "at": req.at})) {
         Ok(s) => s,
         Err(e) => {
@@ -360,7 +391,7 @@ fn default_font(ctx: &Ctx) -> Option<ab_glyph::FontArc> {
 fn run(ctx: &Arc<Ctx>, thread: &str, start_doc: Option<&str>, req: &SendReq) -> anyhow::Result<()> {
     let ed = &ctx.editor;
     let mut document_id: Option<String> = start_doc.map(String::from);
-    let mut version = ed.list(thread, 0)?["version"].as_u64();
+    let mut version = ed.list(&ctx.store, thread, 0)?["version"].as_u64();
     let previous_version = version;
     let tools: Vec<Value> = rpc(ctx, "tools/list", Value::Null)["tools"]
         .as_array()
@@ -415,7 +446,11 @@ fn run(ctx: &Arc<Ctx>, thread: &str, start_doc: Option<&str>, req: &SendReq) -> 
         for call in &calls {
             let name = call["name"].as_str().unwrap_or("");
             let result = call_tool(ctx, name, &call["arguments"]);
-            let (id, ver) = read_ids(name, &result.text);
+            let (mut id, mut ver) = read_ids(name, &result.text);
+            // 문서 줄기는 다른 문서의 결과로 옮겨 가지 않는다.
+            if bound_doc(thread).is_some_and(|b| id.as_deref() != Some(b)) {
+                (id, ver) = (None, None);
+            }
             if id.is_some() {
                 document_id = id;
             }

@@ -11,6 +11,8 @@ interface ChatPanelProps {
   messages: ChatMessage[];
   running: boolean;
   engineUp: boolean;
+  /** 모델을 못 부르는 까닭 — 있으면 입력칸에 보이고 보내기를 막는다(적던 글은 남는다). */
+  modelBlocked: string | null;
   picks: Pick[];
   text: string;
   now: number;
@@ -56,14 +58,14 @@ function Compare({ result }: { result: ResultPayload }) {
 }
 
 /** 채팅 — 만드는 동안 진행 줄, 답으로 새 판·번호별 결과·전후 프레임·되돌리기, 아래에 고른 곳 번호가 붙는 입력칸. */
-export function ChatPanel({ messages, running, engineUp, picks, text, now, documentId, version, latestVersion, error, onText, onRemovePick, onSend, onRevert }: ChatPanelProps) {
+export function ChatPanel({ messages, running, engineUp, modelBlocked, picks, text, now, documentId, version, latestVersion, error, onText, onRemovePick, onSend, onRevert }: ChatPanelProps) {
   const endRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     endRef.current?.scrollIntoView?.({ block: 'end' });
   }, [messages.length, running]);
 
   const lastResultId = [...messages].reverse().find((m) => m.kind === 'result')?.id;
-  const canSend = engineUp && !running && (text.trim().length > 0 || picks.length > 0);
+  const canSend = engineUp && !modelBlocked && !running && (text.trim().length > 0 || picks.length > 0);
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
@@ -156,6 +158,11 @@ export function ChatPanel({ messages, running, engineUp, picks, text, now, docum
             aria-label="영상 편집 말"
           />
         </div>
+        {modelBlocked ? (
+          <div className="ve-error" role="status">
+            {modelBlocked}
+          </div>
+        ) : null}
         {error ? <div className="ve-error">{error}</div> : null}
         <div className="ve-tools">
           <button type="button" className="ve-go" onClick={onSend} disabled={!canSend}>

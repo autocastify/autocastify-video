@@ -154,9 +154,13 @@ type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 fn fake_model(script: Vec<Value>) -> (u16, Seen) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
+    (port, serve_model(l, Arc::new(Mutex::new(script))))
+}
+
+/// 대본은 도는 중에도 뒤에 더 붙일 수 있다.
+fn serve_model(l: TcpListener, script: Arc<Mutex<Vec<Value>>>) -> Seen {
     let seen: Seen = Arc::new(Mutex::new(vec![]));
     let s2 = seen.clone();
-    let script = Arc::new(Mutex::new(script.into_iter()));
     std::thread::spawn(move || {
         for s in l.incoming().flatten() {
             let mut r = BufReader::new(s.try_clone().unwrap());
@@ -181,12 +185,12 @@ fn fake_model(script: Vec<Value>) -> (u16, Seen) {
             let mut body = vec![0u8; len];
             r.read_exact(&mut body).unwrap();
             s2.lock().unwrap().push((key, serde_json::from_slice(&body).unwrap_or(Value::Null)));
-            let resp = script.lock().unwrap().next().unwrap_or_else(|| json!({"content": [{"type": "text", "text": "{\"summary\":\"대본 끝\"}"}]}));
+            let resp = Some(&mut *script.lock().unwrap()).filter(|s| !s.is_empty()).map(|s| s.remove(0)).unwrap_or_else(|| json!({"content": [{"type": "text", "text": "{\"summary\":\"대본 끝\"}"}]}));
             let b = resp.to_string();
             let _ = write!(w, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len());
         }
     });
-    (port, seen)
+    seen
 }
 
 fn wait_idle(sv: &Server, thread: &str) -> Value {
@@ -302,4 +306,117 @@ fn 기본_글꼴은_작업_폴더가_달라도_실행_파일_위치_기준으로
     assert_eq!((s, &v["ok"]), (200, &json!(true)), "{v}");
     let (s, v) = api(&sv, "POST", "/frames", Some(&json!({"document": d, "at": 0.5})));
     assert_eq!(s, 200, "{v}");
+}
+
+/// 아무도 듣지 않는 로컬 포트.
+fn closed_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+fn tool(name: &str, input: Value) -> Value {
+    json!({"content": [{"type": "tool_use", "id": "tu", "name": name, "input": input}]})
+}
+
+fn answer() -> Value {
+    json!({"content": [{"type": "text", "text": "{\"summary\":\"고쳤다\",\"items\":[],\"compareAt\":[]}"}]})
+}
+
+fn thread_rows(sv: &Server, doc_id: &str) -> Vec<Value> {
+    let (s, v) = api(sv, "GET", "/editor/threads", None);
+    assert_eq!(s, 200, "{v}");
+    v.as_array().unwrap().iter().filter(|r| r["documentId"] == doc_id).cloned().collect()
+}
+
+fn doc_count(sv: &Server) -> usize {
+    api(sv, "GET", "/documents", None).1.as_array().unwrap().len()
+}
+
+#[test]
+fn 줄기_없이_만든_문서가_목록에_나오고_그_문서에서_이어_고친다() {
+    // 문서 id는 만들어 봐야 알므로 대본은 채워 넣는 자리를 두고 나중에 정한다.
+    let script: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    let seen = serve_model(l, script.clone());
+    let sv = start("unbound", &[("ANTHROPIC_BASE_URL", &url), ("ANTHROPIC_API_KEY", "test-key-not-real")]);
+
+    let (s, v) = api(&sv, "POST", "/documents", Some(&json!({"name": "밖에서 만든 영상", "document": doc("하나")})));
+    assert_eq!(s, 201, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let thread = format!("d-{id}");
+    let rows = thread_rows(&sv, &id);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((&rows[0]["thread"], &rows[0]["title"], &rows[0]["messages"]), (&json!(thread), &json!("밖에서 만든 영상"), &json!(0)));
+    assert!(!rows[0]["updatedAt"].as_str().unwrap().is_empty());
+    let (s, v) = api(&sv, "GET", &format!("/editor/threads/{thread}/messages"), None);
+    assert_eq!((s, &v["documentId"], &v["version"]), (200, &json!(id), &json!(1)), "{v}");
+
+    // 채팅 밖에서 새 판을 쌓는다.
+    assert_eq!(api(&sv, "POST", &format!("/documents/{id}/versions"), Some(&json!({"document": doc("둘")}))).0, 201);
+    script.lock().unwrap().extend([tool("add_version", json!({"documentId": id, "document": doc("셋")})), answer()]);
+    let (s, v) = api(&sv, "POST", &format!("/editor/threads/{thread}/messages"), Some(&json!({"text": "글자를 바꿔줘"})));
+    assert_eq!(s, 202, "{v}");
+    let list = wait_idle(&sv, &thread);
+    assert_eq!((&list["documentId"], &list["version"]), (&json!(id), &json!(3)), "{list}");
+    let last = list["messages"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!((&last["payload"]["previousVersion"], &last["payload"]["version"]), (&json!(2), &json!(3)), "{last}");
+    let sent = seen.lock().unwrap()[0].1.to_string();
+    assert!(sent.contains(&format!("[영상 문서] id={id} · 최신 2판")), "{sent}");
+    assert_eq!(doc_count(&sv), 1);
+    let rows = thread_rows(&sv, &id);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["title"], json!("밖에서 만든 영상"));
+
+    // AI가 다른 문서를 만들어도 이 줄기의 문서·판은 그대로이고, 새 문서는 자기 줄로 나온다.
+    script.lock().unwrap().extend([tool("create_document", json!({"name": "곁가지", "document": doc("곁")})), answer()]);
+    assert_eq!(api(&sv, "POST", &format!("/editor/threads/{thread}/messages"), Some(&json!({"text": "하나 더 만들어줘"}))).0, 202);
+    let list = wait_idle(&sv, &thread);
+    assert_eq!((&list["documentId"], &list["version"]), (&json!(id), &json!(3)), "{list}");
+    assert!(list["messages"].as_array().unwrap().iter().all(|m| m["payload"]["documentId"].is_null() || m["payload"]["documentId"] == json!(id)), "{list}");
+    assert_eq!(doc_count(&sv), 2);
+    assert_eq!(thread_rows(&sv, &id).len(), 1);
+    let all = api(&sv, "GET", "/editor/threads", None).1;
+    assert!(all.as_array().unwrap().iter().any(|r| r["title"] == "곁가지" && r["documentId"] != json!(id) && r["messages"] == 0), "{all}");
+
+    // 없는 문서의 문서 줄기는 읽기·보내기 모두 404.
+    let (s, v) = api(&sv, "GET", "/editor/threads/d-nope/messages", None);
+    assert_eq!((s, &v["error"]["code"]), (404, &json!("DOCUMENT_NOT_FOUND")), "{v}");
+    let (s, v) = api(&sv, "POST", "/editor/threads/d-nope/messages", Some(&json!({"text": "a"})));
+    assert_eq!((s, &v["error"]["code"]), (404, &json!("DOCUMENT_NOT_FOUND")), "{v}");
+}
+
+#[test]
+fn 모델을_못_부르면_까닭을_알리고_말을_받지_않으며_닿으면_풀린다() {
+    let port = closed_port();
+    let url = format!("http://127.0.0.1:{port}");
+    let sv = start("noapp", &[("AUTOCAST_AI_URL", &url)]);
+    let (s, v) = api(&sv, "GET", "/editor/engine", None);
+    assert_eq!((s, &v["up"], &v["modelReady"]), (200, &json!(true), &json!(false)), "{v}");
+    let why = v["modelReason"].as_str().unwrap();
+    assert!(why.contains(&url) && why.contains("ANTHROPIC_API_KEY"), "{why}");
+    let (s, v) = api(&sv, "POST", "/editor/threads/t1/messages", Some(&json!({"text": "만들어줘"})));
+    assert_eq!((s, &v["error"]["code"]), (409, &json!("MODEL_UNAVAILABLE")), "{v}");
+    assert!(!sv.dir.join("data/editor/threads/t1.jsonl").exists());
+
+    let _app = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let (_, v) = api(&sv, "GET", "/editor/engine", None);
+    assert_eq!((&v["modelReady"], &v["modelReason"]), (&json!(true), &Value::Null), "{v}");
+
+    // 상대를 AI 앱으로 정해 두었으면 키가 있어도 까닭과 응답에 키 값이 없다.
+    let url = format!("http://127.0.0.1:{}", closed_port());
+    let sv = start("noapp2", &[("AUTOCAST_AI_URL", &url), ("VIDEO_EDITOR_MODEL_PROVIDER", "autocast"), ("ANTHROPIC_API_KEY", "test-key-not-real")]);
+    let v = api(&sv, "GET", "/editor/engine", None).1;
+    assert_eq!(v["modelReady"], json!(false), "{v}");
+    assert!(!v.to_string().contains("test-key-not-real"), "{v}");
+    let v = api(&sv, "POST", "/editor/threads/t1/messages", Some(&json!({"text": "만들어줘"}))).1;
+    assert!(!v.to_string().contains("test-key-not-real"), "{v}");
+
+    // 직접 부르는데 키가 없다 / 있다.
+    let sv = start("nokey2", &[("VIDEO_EDITOR_MODEL_PROVIDER", "anthropic")]);
+    let v = api(&sv, "GET", "/editor/engine", None).1;
+    assert_eq!(v["modelReady"], json!(false), "{v}");
+    assert!(v["modelReason"].as_str().unwrap().contains("ANTHROPIC_API_KEY"), "{v}");
+    let sv = start("haskey", &[("ANTHROPIC_API_KEY", "test-key-not-real")]);
+    let v = api(&sv, "GET", "/editor/engine", None).1;
+    assert_eq!((&v["modelReady"], &v["modelReason"]), (&json!(true), &Value::Null), "{v}");
 }

@@ -305,9 +305,12 @@ fn route(ctx: &Arc<Ctx>, req: &Req) -> ApiResult<Resp> {
         }
         ("GET", ["renders", id, "inspection"]) => ok(ops::inspect_render(ctx, id)),
         // 편집기 채팅 — 말 보내기(202)·말 목록·줄기 목록. 영상 엔진 자신이 대화를 저장하고 모델을 부른다.
-        ("GET", ["editor", "engine"]) => Ok(Resp::Json(200, json!({"up": true, "model": ctx.editor.cfg().describe()}))),
-        ("GET", ["editor", "threads"]) => ok(ctx.editor.threads()),
-        ("GET", ["editor", "threads", t, "messages"]) => ok(ctx.editor.list(t, req.q("after").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0))),
+        ("GET", ["editor", "engine"]) => {
+            let why = ctx.editor.cfg().ready().err().map(|e| e.message);
+            Ok(Resp::Json(200, json!({"up": true, "model": ctx.editor.cfg().describe(), "modelReady": why.is_none(), "modelReason": why})))
+        }
+        ("GET", ["editor", "threads"]) => ok(ctx.editor.threads(&ctx.store)),
+        ("GET", ["editor", "threads", t, "messages"]) => ok(ctx.editor.list(&ctx.store, t, req.q("after").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0))),
         ("POST", ["editor", "threads", t, "messages"]) => {
             let r = crate::editor::SendReq::from_body(&req.json()?)?;
             crate::editor::send(ctx, t, r).map(|v| Resp::Json(202, v))

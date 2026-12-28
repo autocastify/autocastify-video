@@ -2,18 +2,22 @@
 //!  ① `autocast`: 오토캐스티파이 AI 앱 `POST /ai/apis/chats/tool-turn`(사용량 기록 이름 「콘솔 영상 편집기」). provider·모델은 그 앱 설정이 정한다.
 //!  ② `anthropic`: 모델 API(Messages) 직접. 키는 환경에서만 읽고 코드·문서·로그에 남기지 않는다.
 //! 대화는 AI 앱 tool-turn 모양(`role`·`content`·`toolCalls`·`toolCallId`·`images`)으로 들고 다니다가 ②일 때 Messages 모양으로 바꾼다.
-use crate::util::new_id;
+use crate::util::{new_id, ApiError, ApiResult};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::io::Write;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// AI 앱 사용 기록에 남는 이름 — 콘솔 메신저와 가른다.
 const ORIGIN_DEFINITION: &str = "콘솔 영상 편집기";
 const ORIGIN_STEP: &str = "video-editor";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const TIMEOUT_SECS: u64 = 135;
+/// AI 앱에 닿는지 볼 때 기다리는 시간.
+const REACH_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Provider {
@@ -35,6 +39,8 @@ pub struct ModelCfg {
     key: Option<String>,
     /// 모델 API 주소(`ANTHROPIC_BASE_URL`, 기본 `https://api.anthropic.com`).
     pub base_url: String,
+    /// 상대를 정하지 않았고 키도 없어 AI 앱이 된 경우.
+    fallback: bool,
 }
 
 impl std::fmt::Debug for ModelCfg {
@@ -52,7 +58,9 @@ impl ModelCfg {
     /// `VIDEO_EDITOR_MODEL_PROVIDER`(`autocast`|`anthropic`)가 없으면 키가 있을 때 직접, 없으면 AI 앱이다.
     pub fn from_env() -> ModelCfg {
         let key = env("VIDEO_EDITOR_API_KEY").or_else(|| env("ANTHROPIC_API_KEY"));
-        let provider = match env("VIDEO_EDITOR_MODEL_PROVIDER").as_deref() {
+        let chosen = env("VIDEO_EDITOR_MODEL_PROVIDER");
+        let fallback = key.is_none() && !matches!(chosen.as_deref(), Some("anthropic" | "autocast"));
+        let provider = match chosen.as_deref() {
             Some("anthropic") => Provider::Anthropic,
             Some("autocast") => Provider::Autocast,
             _ if key.is_some() => Provider::Anthropic,
@@ -63,16 +71,28 @@ impl ModelCfg {
             ai_url: env("AUTOCAST_AI_URL").unwrap_or_else(|| "http://127.0.0.1:3330".into()).trim_end_matches('/').to_string(),
             model: env("VIDEO_EDITOR_MODEL").unwrap_or_else(|| "claude-sonnet-5-5".into()),
             key,
+            fallback,
             base_url: env("ANTHROPIC_BASE_URL").unwrap_or_else(|| "https://api.anthropic.com".into()).trim_end_matches('/').to_string(),
         }
     }
 
-    /// 말을 받기 전에 부를 수 있는 상태인지 — 직접 부르는데 키가 없으면 사유를 돌려준다.
-    pub fn ready(&self) -> Result<(), String> {
-        if self.provider == Provider::Anthropic && self.key.is_none() {
-            return Err("모델 API 키가 없다 — 환경 변수 VIDEO_EDITOR_API_KEY(또는 ANTHROPIC_API_KEY)를 준다".into());
+    /// 지금 모델을 부를 수 있는가. 직접 부를 때는 키가 있는지만, AI 앱은 주소에 TCP로 닿는지만 본다.
+    /// 오류 글은 사람이 할 일까지 말하고 키 값을 담지 않는다.
+    pub fn ready(&self) -> ApiResult<()> {
+        const KEY: &str = "VIDEO_EDITOR_API_KEY(또는 ANTHROPIC_API_KEY)";
+        match self.provider {
+            Provider::Anthropic if self.key.is_none() => Err(ApiError::bad("MODEL_NOT_CONFIGURED", format!("모델 API 키가 없다 — 환경 변수 {KEY}를 준다"))),
+            Provider::Autocast if !reachable(&self.ai_url) => {
+                let url = &self.ai_url;
+                let why = if self.fallback {
+                    format!("모델 API 키가 없고 AI 앱({url})에도 닿지 않는다 — 환경 변수 {KEY}를 주거나 AI 앱을 띄운다(주소는 AUTOCAST_AI_URL)")
+                } else {
+                    format!("AI 앱({url})에 닿지 않는다 — AI 앱을 띄우거나 주소(AUTOCAST_AI_URL)를 고친다")
+                };
+                Err(ApiError::conflict("MODEL_UNAVAILABLE", why))
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// 설정을 사람이 읽는 한 줄로(키 값은 없다).
@@ -82,6 +102,14 @@ impl ModelCfg {
             Provider::Anthropic => format!("모델 API 직접({}, 모델 {})", self.base_url, self.model),
         }
     }
+}
+
+/// `http://host[:port]` 주소에 TCP 연결이 되는가.
+fn reachable(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else { return false };
+    let host = rest.split('/').next().unwrap_or("");
+    let host = if host.contains(':') { host.to_string() } else { format!("{host}:80") };
+    host.to_socket_addrs().is_ok_and(|mut a| a.any(|a| TcpStream::connect_timeout(&a, REACH_TIMEOUT).is_ok()))
 }
 
 fn pct_encode(s: &str) -> String {
@@ -258,7 +286,7 @@ mod tests {
 
     #[test]
     fn 키는_디버그_출력에_없다() {
-        let cfg = ModelCfg { provider: Provider::Anthropic, ai_url: String::new(), model: "m".into(), key: Some("sk-secret".into()), base_url: String::new() };
+        let cfg = ModelCfg { provider: Provider::Anthropic, ai_url: String::new(), model: "m".into(), key: Some("sk-secret".into()), base_url: String::new(), fallback: false };
         assert!(!format!("{cfg:?}").contains("sk-secret"));
         assert!(cfg.ready().is_ok());
         let none = ModelCfg { key: None, ..cfg };
