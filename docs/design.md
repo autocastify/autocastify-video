@@ -407,6 +407,7 @@ flowchart LR
 | `video core` | 표준 입출력으로 일을 받는 코어. 화면·HTTP·MCP를 열지 않는다 |
 | `video core --job <폴더>` | 렌더 하나만 하고 끝나는 코어(§19.5) |
 | `VIDEO_CORE_WORK` | 코어의 일 폴더. 콘솔이 같은 PC에 띄울 때는 `<데이터>/core-work`를 준다(콘솔 환경에 이미 있으면 그 값). 없으면 임시 폴더 |
+| `VIDEO_CORE_IDLE_SECONDS` | 콘솔이 쉬는 코어를 내리기까지의 초. 시험이 짧은 값을 주려고 둔다. 없으면 1800(30분) |
 
 - 렌더 요청(HTTP·MCP)에 선택 필드 `target`(영문·숫자·`._-`, 64자까지)을 더한다. 어느 PC의 코어로 보낼지 적는 이름이고, 콘솔은 뜻을 모른 채 줄에 실어 보낸다. `VIDEO_CORE_COMMAND`가 없는데 `target`을 주면 400 `CORE_TARGET_UNAVAILABLE`이다. `video core`는 `target`이 든 일을 `TARGET_UNKNOWN`으로 실패시킨다(몰래 제가 그리지 않는다).
 - 미리보기·박자·구간·검사는 `target` 없이 간다. 기본 코어가 한다.
