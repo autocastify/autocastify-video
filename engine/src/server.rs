@@ -270,7 +270,7 @@ fn route(ctx: &Arc<Ctx>, req: &Req) -> ApiResult<Resp> {
         }
         let file = static_file(req)?;
         // 화면을 열면 곧 미리보기를 부른다.
-        if matches!(&file, Resp::File { content_type, .. } if content_type.starts_with("text/html")) {
+        if req.method == "GET" && matches!(&file, Resp::File { content_type, .. } if content_type.starts_with("text/html")) {
             ctx.engine.warm();
         }
         return Ok(file);

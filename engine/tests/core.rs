@@ -584,11 +584,19 @@ fn 화면을_열어_띄운_코어는_쉬면_내려가고_화면의_되읽기는_
     let d = workdir("idle");
     std::fs::create_dir_all(d.join("screen")).unwrap();
     std::fs::write(d.join("screen/index.html"), "<p>화면</p>").unwrap();
+    std::fs::write(d.join("screen/app.js"), "//").unwrap();
     let screen = d.join("screen").to_string_lossy().into_owned();
     let sv = start_with(&d, "data", Some(plain()), &[("VIDEO_EDITOR_DIR", &screen), ("VIDEO_CORE_IDLE_SECONDS", "3")]);
-    let mut s = TcpStream::connect(("127.0.0.1", sv.port)).unwrap();
-    write!(s, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
-    s.read_to_end(&mut Vec::new()).unwrap();
+    let fetch = |line: &str| {
+        let mut s = TcpStream::connect(("127.0.0.1", sv.port)).unwrap();
+        write!(s, "{line} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        s.read_to_end(&mut Vec::new()).unwrap();
+    };
+    fetch("HEAD /");
+    fetch("GET /app.js");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(cores(&sv).is_empty(), "화면 HTML의 GET이 아닌데 떴다");
+    fetch("GET /");
     until("미리 띄움", || (cores(&sv).len() == 1).then_some(()));
     let reread = || {
         for path in ["/editor/engine", "/editor/threads"] {
