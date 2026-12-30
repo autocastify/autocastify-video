@@ -57,9 +57,14 @@ impl Drop for Server {
 
 /// `dir`을 기준·데이터 폴더로 서버를 띄운다. `core`가 있으면 `VIDEO_CORE_COMMAND`.
 fn start(dir: &Path, data: &str, core: Option<Value>) -> Server {
+    start_with(dir, data, core, &[])
+}
+
+fn start_with(dir: &Path, data: &str, core: Option<Value>, env: &[(&str, &str)]) -> Server {
     let mut c = Command::new(BIN);
     c.args(["serve", "--port", "0", "--no-mcp", "--base"]).arg(dir).arg("--data").arg(dir.join(data)).current_dir(dir);
     c.env("VIDEO_FORCE_CPU", "1").env_remove("VIDEO_CORE_COMMAND").env_remove("VIDEO_CORE_WORK").env_remove("VIDEO_DATA_DIR").env_remove("VIDEO_CACHE_DIR");
+    c.env_remove("VIDEO_CORE_IDLE_SECONDS").envs(env.iter().copied());
     if let Some(v) = core {
         c.env("VIDEO_CORE_COMMAND", v.to_string());
     }
@@ -515,4 +520,114 @@ fn 앞_판의_문서_템플릿_렌더_기록을_그대로_연다() {
         let done = wait_done(&sv, v["id"].as_str().unwrap());
         assert_eq!(done["status"], "COMPLETED", "{done}");
     }
+}
+
+/// 콘솔의 자식 가운데 코어(문서를 재는 ffmpeg·ffprobe는 뺀다).
+fn cores(sv: &Server) -> Vec<u32> {
+    processes().into_iter().filter(|p| p.1 == sv.child.id() && !p.2.contains("ffmpeg") && !p.2.contains("ffprobe")).map(|p| p.0).collect()
+}
+
+fn document(sv: &Server) -> String {
+    let (s, v) = post(sv, "/documents", json!({"name": "문서", "document": doc("clip.mp4", 1.0)}));
+    assert_eq!(s, 201, "{v}");
+    v["id"].as_str().unwrap().to_string()
+}
+
+fn open_settings(sv: &Server, id: &str) {
+    let (s, v) = api(sv, "GET", &format!("/documents/{id}/settings"), None);
+    assert_eq!(s, 200, "{v}");
+}
+
+/// 띄울 때마다 `log`에 한 줄 적고 `delay`초 뒤에 `ready`를 보낼 수 있게 되는 코어.
+fn slow_core(log: &Path, delay: u32) -> Value {
+    json!(["sh", "-c", format!("echo start >> '{}'; sleep {delay}; exec '{BIN}' core", log.display())])
+}
+
+#[test]
+fn 문서를_열면_코어가_하나_미리_뜨고_그_코어가_일한다() {
+    let d = workdir("warm");
+    let log = d.join("starts");
+    let sv = start(&d, "data", Some(slow_core(&log, 2)));
+    let id = document(&sv);
+    assert!(cores(&sv).is_empty() && !log.exists(), "문서를 열기 전에 떴다");
+
+    let t0 = Instant::now();
+    open_settings(&sv, &id);
+    open_settings(&sv, &id);
+    assert!(t0.elapsed() < Duration::from_secs(2), "설정의 답이 코어를 기다렸다");
+    until("미리 띄움", || (cores(&sv).len() == 1).then_some(()));
+    let warm = cores(&sv);
+    // 띄우는 중에 온 일 여럿.
+    std::thread::scope(|sc| {
+        for n in 0..3 {
+            let sv = &sv;
+            sc.spawn(move || {
+                let (s, v) = post(sv, "/frames", json!({"document": doc("clip.mp4", 1.0), "at": n as f64 / 10.0}));
+                assert_eq!(s, 200, "{v}");
+            });
+        }
+    });
+    assert_eq!(cores(&sv), warm);
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+
+    // 도중에 죽으면 다음 일이 새 코어에서 끝난다.
+    assert!(Command::new("kill").args(["-9", &warm[0].to_string()]).status().unwrap().success());
+    until("죽은 코어", || cores(&sv).is_empty().then_some(()));
+    std::thread::sleep(Duration::from_millis(500));
+    let (s, v) = post(&sv, "/frames", json!({"document": doc("clip.mp4", 1.0), "at": 0.5}));
+    assert_eq!(s, 200, "{v}");
+    assert_ne!(cores(&sv), warm);
+}
+
+#[test]
+fn 화면을_열어_띄운_코어는_쉬면_내려가고_화면의_되읽기는_붙잡지_않는다() {
+    let d = workdir("idle");
+    std::fs::create_dir_all(d.join("screen")).unwrap();
+    std::fs::write(d.join("screen/index.html"), "<p>화면</p>").unwrap();
+    let screen = d.join("screen").to_string_lossy().into_owned();
+    let sv = start_with(&d, "data", Some(plain()), &[("VIDEO_EDITOR_DIR", &screen), ("VIDEO_CORE_IDLE_SECONDS", "3")]);
+    let mut s = TcpStream::connect(("127.0.0.1", sv.port)).unwrap();
+    write!(s, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    s.read_to_end(&mut Vec::new()).unwrap();
+    until("미리 띄움", || (cores(&sv).len() == 1).then_some(()));
+    let reread = || {
+        for path in ["/editor/engine", "/editor/threads"] {
+            assert_eq!(api(&sv, "GET", path, None).0, 200);
+        }
+    };
+    until("쉰 코어가 내려감", || {
+        reread();
+        cores(&sv).is_empty().then_some(())
+    });
+    for _ in 0..10 {
+        reread();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(cores(&sv).is_empty(), "되읽기가 코어를 띄웠다");
+    }
+}
+
+#[test]
+fn 코어를_못_띄워도_설정은_바로_답하고_일은_전과_같이_실패한다() {
+    let d = workdir("nocore");
+    let sv = start(&d, "data", Some(json!(["sh", "-c", "sleep 3; exit 1"])));
+    let id = document(&sv);
+    let t0 = Instant::now();
+    open_settings(&sv, &id);
+    assert!(t0.elapsed() < Duration::from_secs(2), "설정의 답이 코어를 기다렸다");
+    let (s, v) = post(&sv, "/frames", json!({"document": doc("clip.mp4", 1.0), "at": 0}));
+    assert_eq!((s, v["error"]["code"].as_str()), (502, Some("CORE_START_FAILED")), "{v}");
+}
+
+#[test]
+fn 미리_띄우는_중에_콘솔이_끝나도_코어가_남지_않는다() {
+    let d = workdir("leave");
+    let log = d.join("starts");
+    let mut sv = start(&d, "data", Some(slow_core(&log, 2)));
+    let id = document(&sv);
+    open_settings(&sv, &id);
+    until("띄우는 중", || (cores(&sv).len() == 1).then_some(()));
+    let left = cores(&sv);
+    assert!(Command::new("kill").args(["-TERM", &sv.child.id().to_string()]).status().unwrap().success());
+    sv.child.wait().unwrap();
+    until("코어 종료", || processes().iter().all(|p| !left.contains(&p.0)).then_some(()));
 }

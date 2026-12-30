@@ -11,12 +11,13 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// 마지막 일이 끝나고 이만큼 지나면 코어의 표준 입력을 닫는다.
-const IDLE: Duration = Duration::from_secs(60);
+/// 마지막 일이 끝나고 이만큼 지나면 코어의 표준 입력을 닫는다. `VIDEO_CORE_IDLE_SECONDS`가 있으면 그 값(시험이 짧게 준다).
+const IDLE: Duration = Duration::from_secs(30 * 60);
 const HANDSHAKE: Duration = Duration::from_secs(30);
 
 /// 코어에 맡긴 일의 실패.
@@ -74,6 +75,9 @@ pub struct Client {
     work: PathBuf,
     pub hashes: Hashes,
     conn: Arc<Mutex<Option<Arc<Conn>>>>,
+    idle: Duration,
+    /// 미리 띄우는 스레드가 이미 있다.
+    warming: AtomicBool,
 }
 
 /// 맡긴 일 하나 — 버리면 기다림을 그만둔다.
@@ -121,10 +125,11 @@ pub fn outcome(v: Value) -> Result<Option<Value>, Failure> {
 
 impl Drop for Call {
     fn drop(&mut self) {
+        // 시각을 먼저 적는다 — 긴 일이 빠진 직후를 쉰 것으로 보지 않게.
+        *self.conn.idle_since.lock().unwrap() = Instant::now();
         if let Some(p) = self.conn.pending.lock().unwrap().as_mut() {
             p.remove(&self.job);
         }
-        *self.conn.idle_since.lock().unwrap() = Instant::now();
     }
 }
 
@@ -141,7 +146,8 @@ fn read_line(r: &mut impl BufRead) -> std::io::Result<Option<String>> {
 impl Client {
     /// `work`는 같은 PC에 뜨는 코어에 주는 일 폴더, `hashes`는 해시 기억 파일.
     pub fn new(command: Vec<String>, work: PathBuf, hashes: PathBuf) -> Client {
-        Client { command, work, hashes: Hashes::new(Some(hashes)), conn: Default::default() }
+        let idle = std::env::var("VIDEO_CORE_IDLE_SECONDS").ok().and_then(|v| v.parse().ok()).map_or(IDLE, Duration::from_secs);
+        Client { command, work, hashes: Hashes::new(Some(hashes)), conn: Default::default(), idle, warming: AtomicBool::new(false) }
     }
 
     /// 코어를 띄우고 `hello`·`ready`를 맞춘다.
@@ -224,11 +230,11 @@ impl Client {
     }
 
     fn close_when_idle(&self, conn: &Arc<Conn>) {
-        let (slot, conn) = (self.conn.clone(), conn.clone());
+        let (slot, conn, limit) = (self.conn.clone(), conn.clone(), self.idle);
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(1));
             let mut slot = slot.lock().unwrap();
-            let idle = conn.pending.lock().unwrap().as_ref().map(|p| p.is_empty() && conn.idle_since.lock().unwrap().elapsed() >= IDLE);
+            let idle = conn.pending.lock().unwrap().as_ref().map(|p| p.is_empty() && conn.idle_since.lock().unwrap().elapsed() >= limit);
             match idle {
                 Some(false) => continue,
                 Some(true) => {
@@ -243,18 +249,30 @@ impl Client {
         });
     }
 
+    /// 떠 있는 코어. 없으면 새로 띄워 `slot`에 둔다 — 띄우는 동안 `slot`을 쥐고 있어 코어는 하나다.
+    fn running(&self, slot: &mut Option<Arc<Conn>>) -> Result<Arc<Conn>, Failure> {
+        if let Some(c) = slot.as_ref().filter(|c| c.alive()) {
+            return Ok(c.clone());
+        }
+        let c = self.spawn()?;
+        *slot = Some(c.clone());
+        Ok(c)
+    }
+
+    /// 일 없이 코어를 띄워 둔다. 이미 떠 있으면 쉰 시간만 다시 센다.
+    fn warm(&self) {
+        let mut slot = self.conn.lock().unwrap();
+        match self.running(&mut slot) {
+            Ok(c) => *c.idle_since.lock().unwrap() = Instant::now(),
+            Err(f) => eprintln!("코어를 미리 띄우지 못했다({}): {}", f.code, f.message),
+        }
+    }
+
     /// 일을 맡긴다. 떠 있는 코어가 없으면 새로 띄운다. `message`에는 `type`과 `job`이 있어야 한다.
     pub fn call(&self, message: Value) -> Result<Call, Failure> {
         let job = message["job"].as_str().unwrap_or_default().to_string();
         let mut slot = self.conn.lock().unwrap();
-        let conn = match slot.as_ref().filter(|c| c.alive()) {
-            Some(c) => c.clone(),
-            None => {
-                let c = self.spawn()?;
-                *slot = Some(c.clone());
-                c
-            }
-        };
+        let conn = self.running(&mut slot)?;
         let (tx, rx) = std::sync::mpsc::channel();
         match conn.pending.lock().unwrap().as_mut() {
             Some(p) => p.insert(job.clone(), tx),
@@ -312,6 +330,20 @@ pub enum Engine {
 impl Engine {
     pub fn is_local(&self) -> bool {
         matches!(self, Engine::Local)
+    }
+
+    /// 코어를 뒤에서 미리 띄운다 — 기다리지 않는다. 한 프로세스면 아무것도 하지 않는다.
+    pub fn warm(self: &Arc<Self>) {
+        let Engine::Core(c) = &**self else { return };
+        if c.warming.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let engine = self.clone();
+        std::thread::spawn(move || {
+            let Engine::Core(c) = &*engine else { return };
+            c.warm();
+            c.warming.store(false, Ordering::Release);
+        });
     }
 
     /// 전체 n번째 프레임을 `out`에 PNG로 쓴다.

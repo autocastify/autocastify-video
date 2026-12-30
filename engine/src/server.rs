@@ -265,7 +265,15 @@ fn static_file(req: &Req) -> ApiResult<Resp> {
 
 fn route(ctx: &Arc<Ctx>, req: &Req) -> ApiResult<Resp> {
     if req.path.strip_prefix(API).is_none() {
-        return if matches!(req.method.as_str(), "GET" | "HEAD") { static_file(req) } else { Err(ApiError::not_found("NOT_FOUND", format!("없는 경로: {} {}", req.method, req.path))) };
+        if !matches!(req.method.as_str(), "GET" | "HEAD") {
+            return Err(ApiError::not_found("NOT_FOUND", format!("없는 경로: {} {}", req.method, req.path)));
+        }
+        let file = static_file(req)?;
+        // 화면을 열면 곧 미리보기를 부른다.
+        if matches!(&file, Resp::File { content_type, .. } if content_type.starts_with("text/html")) {
+            ctx.engine.warm();
+        }
+        return Ok(file);
     }
     let Some(rest) = req.path.strip_prefix(API) else { return Err(ApiError::not_found("NOT_FOUND", format!("없는 경로: {}", req.path))) };
     let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
@@ -344,7 +352,11 @@ fn route(ctx: &Arc<Ctx>, req: &Req) -> ApiResult<Resp> {
             ops::document_revert(ctx, &b).map(|v| Resp::Json(201, v))
         }
         ("GET", ["documents", id, "timeline"]) => ok(ops::timeline_of(ctx, &json!({"documentId": id, "version": req.q("version").and_then(|v| v.parse::<u64>().ok())}))),
-        ("GET", ["documents", id, "settings"]) => ok(ops::settings_of(ctx, &json!({"documentId": id, "version": req.q("version").and_then(|v| v.parse::<u64>().ok())}))),
+        // 화면이 문서를 열면 이것을 읽고 곧바로 `/frames`를 부른다.
+        ("GET", ["documents", id, "settings"]) => {
+            ctx.engine.warm();
+            ok(ops::settings_of(ctx, &json!({"documentId": id, "version": req.q("version").and_then(|v| v.parse::<u64>().ok())})))
+        }
         ("POST", ["documents", id, "comparisons"]) => {
             let mut b = req.json()?;
             b["documentId"] = json!(id);
