@@ -1,9 +1,10 @@
 //! ffmpeg/ffprobe 입출력 — 디코드(rawvideo 파이프)·인코드·검사.
 use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// 소재 길이(초). 이미지는 None.
 pub fn probe_duration(path: &str) -> Result<f64> {
@@ -139,8 +140,9 @@ impl Device {
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 const PROBE_FRAMES: u32 = 5;
 
-/// 이 프로세스가 쓸 인코드 장치. 처음 한 번만 재고 기억한다(재는 중에 부르면 기다린다).
-/// `VIDEO_FORCE_CPU=1`(시험·계측용)이면 재지 않는다.
+/// 이 프로세스가 쓸 인코드 장치. 처음 한 번만 정하고 기억한다(재는 중에 부르면 기다린다).
+/// `VIDEO_DEVICE_FILE`이 있으면 앞 프로세스가 거기 남긴 결과를 먼저 쓴다.
+/// `VIDEO_FORCE_CPU=1`(시험·계측용)이면 재지 않고 그 파일도 읽거나 쓰지 않는다.
 pub fn device() -> Device {
     static DEVICE: OnceLock<Device> = OnceLock::new();
     DEVICE
@@ -148,9 +150,90 @@ pub fn device() -> Device {
             if std::env::var("VIDEO_FORCE_CPU").is_ok_and(|v| v == "1") {
                 return Device::Cpu;
             }
-            first_working(candidates(std::env::var_os("PATH")), nvenc_works)
+            let list = candidates(std::env::var_os("PATH"));
+            match device_file() {
+                Some(file) => remembered(&file, list, SystemTime::now(), nvenc_works),
+                None => first_working(list, nvenc_works),
+            }
         })
         .clone()
+}
+
+/// 남긴 결과를 지운다 — 고른 GPU가 도중에 죽었을 때. 다음 프로세스가 다시 잰다.
+pub fn forget_device() {
+    if std::env::var("VIDEO_FORCE_CPU").is_ok_and(|v| v == "1") {
+        return;
+    }
+    if let Some(file) = device_file() {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+fn device_file() -> Option<PathBuf> {
+    std::env::var_os("VIDEO_DEVICE_FILE").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// 남긴 결과를 믿는 기간 — 드라이버가 나중에 살아난 기계를 다시 알아보려는 값.
+const DEVICE_FILE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// 재 본 후보 하나 — 셋 중 하나라도 달라지면 다시 잰다.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Candidate {
+    path: PathBuf,
+    size: u64,
+    modified: u128,
+}
+
+/// `VIDEO_DEVICE_FILE`의 내용. `gpu`가 없으면 「안 된다」다.
+#[derive(Serialize, Deserialize)]
+struct Remembered {
+    probed_at: u64,
+    candidates: Vec<Candidate>,
+    gpu: Option<PathBuf>,
+}
+
+fn stamp(ffmpeg: &Path) -> Option<Candidate> {
+    let path = std::fs::canonicalize(ffmpeg).ok()?;
+    let meta = std::fs::metadata(&path).ok()?;
+    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+    Some(Candidate { path, size: meta.len(), modified })
+}
+
+/// 남긴 결과가 유효하면 그것을, 아니면 재어서 남기고 돌려준다. 읽기·쓰기가 실패해도 잰 결과는 그대로 쓴다.
+fn remembered(file: &Path, list: Vec<PathBuf>, now: SystemTime, works: impl Fn(&Path) -> bool) -> Device {
+    let stamps: Vec<Candidate> = list.iter().filter_map(|f| stamp(f)).collect();
+    let now = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let saved = std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Remembered>(&b).ok());
+    // 시계가 뒤로 가 잰 때가 앞날이면 믿지 않는다.
+    if let Some(r) = saved.filter(|r| r.candidates == stamps && now.checked_sub(r.probed_at).is_some_and(|age| age < DEVICE_FILE_TTL.as_secs())) {
+        match r.gpu {
+            None => return Device::Cpu,
+            Some(gpu) if list.contains(&gpu) => return Device::Gpu(gpu),
+            Some(_) => {}
+        }
+    }
+    let device = first_working(list, works);
+    let gpu = match &device {
+        Device::Gpu(path) => Some(path.clone()),
+        Device::Cpu => None,
+    };
+    let _ = save(file, &Remembered { probed_at: now, candidates: stamps, gpu });
+    device
+}
+
+/// 임시 파일에 쓰고 이름을 바꾼다 — 다른 프로세스가 반만 쓴 것을 읽지 않는다.
+fn save(file: &Path, r: &Remembered) -> Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut tmp = file.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let written = std::fs::write(&tmp, serde_json::to_vec(r)?).and_then(|()| std::fs::rename(&tmp, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(written?)
 }
 
 /// 서버가 뜰 때 뒤에서 재어 둔다.
@@ -499,6 +582,52 @@ mod tests {
         assert!(!nvenc_works(Path::new("/bin/false")));
         // 0으로 끝나도 프레임이 없으면 안 된다.
         assert!(!nvenc_works(Path::new("/bin/true")));
+    }
+
+    #[test]
+    fn 남긴_결과는_후보가_바뀌거나_하루가_지나거나_깨지면_다시_잰다() {
+        let dir = std::env::temp_dir().join(format!("video-device-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ffmpeg = dir.join("ffmpeg");
+        std::fs::write(&ffmpeg, "a").unwrap();
+        let file = dir.join("state/device.json");
+        let t0 = SystemTime::now();
+        let probes = std::cell::Cell::new(0);
+        let run = |now: SystemTime, ok: bool| {
+            remembered(&file, vec![ffmpeg.clone()], now, |_| {
+                probes.set(probes.get() + 1);
+                ok
+            })
+        };
+        let gpu = Device::Gpu(ffmpeg.clone());
+
+        // 「안 된다」도 남는다.
+        assert_eq!(run(t0, false), Device::Cpu);
+        assert_eq!(run(t0, true), Device::Cpu);
+        assert_eq!(probes.get(), 1);
+
+        // 24시간이 지나면 다시 잰다.
+        let day = Duration::from_secs(24 * 60 * 60);
+        assert_eq!(run(t0 + day - Duration::from_secs(2), true), Device::Cpu);
+        assert_eq!(run(t0 + day, true), gpu);
+        assert_eq!(run(t0 + day, false), gpu);
+        assert_eq!(probes.get(), 2);
+
+        // 후보 ffmpeg가 바뀌면 다시 잰다.
+        std::fs::write(&ffmpeg, "바뀐 것").unwrap();
+        assert_eq!(run(t0 + day, false), Device::Cpu);
+        assert_eq!(probes.get(), 3);
+
+        // 깨진 파일은 다시 재고 고쳐 쓴다.
+        std::fs::write(&file, "{깨짐").unwrap();
+        assert_eq!(run(t0 + day, true), gpu);
+        assert_eq!(run(t0 + day, false), gpu);
+        assert_eq!(probes.get(), 4);
+
+        // 쓸 수 없는 경로(부모가 파일)여도 잰 결과를 낸다.
+        assert_eq!(remembered(&ffmpeg.join("device.json"), vec![ffmpeg.clone()], t0, |_| true), gpu);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1164,6 +1164,7 @@ impl Renderer {
             Err(Failure::Encoder(e)) if device != media::Device::Cpu && !cancelled() => {
                 let why = format!("{e:#}");
                 eprintln!("GPU 인코드 실패 — CPU로 처음부터 다시 렌더한다: {why}");
+                media::forget_device();
                 if let Some(c) = ctl {
                     c.done.store(0, std::sync::atomic::Ordering::Relaxed);
                 }

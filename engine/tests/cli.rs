@@ -765,10 +765,17 @@ while [ $n -gt 0 ]; do
 done"#;
 
 fn render_with_path(dir: &Path, doc: &str, bins: &[PathBuf], force_cpu: bool) -> Value {
+    render_with_device_file(dir, doc, bins, force_cpu, None)
+}
+
+fn render_with_device_file(dir: &Path, doc: &str, bins: &[PathBuf], force_cpu: bool, device_file: Option<&Path>) -> Value {
     let mut paths = bins.to_vec();
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let mut c = Command::new(bin());
-    c.args(["render", doc, "-o", "out.mp4"]).current_dir(dir).env("PATH", std::env::join_paths(paths).unwrap()).env_remove("VIDEO_FORCE_CPU");
+    c.args(["render", doc, "-o", "out.mp4"]).current_dir(dir).env("PATH", std::env::join_paths(paths).unwrap()).env_remove("VIDEO_FORCE_CPU").env_remove("VIDEO_DEVICE_FILE");
+    if let Some(f) = device_file {
+        c.env("VIDEO_DEVICE_FILE", f);
+    }
     if force_cpu {
         c.env("VIDEO_FORCE_CPU", "1");
     }
@@ -807,4 +814,43 @@ fn gpu_인코드가_도중에_죽으면_cpu로_끝내고_까닭을_남긴다() {
     assert!(v["encode"]["fallbackReason"].as_str().unwrap().contains("gpu boom"), "{v}");
     let (_, i, _) = run(&d, &["inspect", "out.mp4"]);
     assert_eq!(i["streams"][0]["nb_read_frames"], "30");
+}
+
+#[test]
+fn 남긴_장치_결과가_있으면_다시_재지_않고_gpu가_죽으면_지운다() {
+    let d = workdir("gpu-file");
+    let p = write(&d, "doc.json", &doc(json!({}), json!([text_scene("s1", json!({"seconds": 1}), "가")])));
+    let file = d.join("device.json");
+    let log = d.join("probes");
+    let die = d.join("die");
+    // 재기(lavfi 입력)를 세고, `die`가 있으면 실제 렌더(파이프 입력)에서 죽는다.
+    let script = format!(
+        "case \" $* \" in *' lavfi '*) echo p >>'{}' ;; *) [ -e '{}' ] && {{ head -c 1000000 >/dev/null; exit 1; }} ;; esac\n{NVENC_AS_X264}",
+        log.display(),
+        die.display()
+    );
+    let bin = [fake_ffmpeg(&d, "nvenc", &script)];
+    let probes = || std::fs::read_to_string(&log).map_or(0, |s| s.lines().count());
+
+    // 강제 CPU는 파일을 만들지 않는다.
+    render_with_device_file(&d, &p, &bin, true, Some(&file));
+    assert!(!file.exists());
+
+    for _ in 0..2 {
+        let v = render_with_device_file(&d, &p, &bin, false, Some(&file));
+        assert_eq!(v["encode"]["device"], "gpu", "{v}");
+    }
+    assert_eq!(probes(), 1);
+    assert!(file.is_file());
+
+    std::fs::write(&die, "").unwrap();
+    let v = render_with_device_file(&d, &p, &bin, false, Some(&file));
+    assert_eq!(v["encode"]["device"], "cpu", "{v}");
+    assert!(!file.exists());
+    assert_eq!(probes(), 1);
+
+    // 쓸 수 없는 경로여도 렌더는 끝난다.
+    std::fs::remove_file(&die).unwrap();
+    let v = render_with_device_file(&d, &p, &bin, false, Some(&log.join("device.json")));
+    assert_eq!(v["encode"]["device"], "gpu", "{v}");
 }
