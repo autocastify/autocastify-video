@@ -325,13 +325,14 @@ pub fn read_ids(tool: &str, text: &str) -> (Option<String>, Option<u64>) {
     (id, ver)
 }
 
-/// 모델의 마지막 답(JSON)을 읽는다 — JSON이 아니면 글 전체를 요약으로 쓴다. 돌려주는 값: (요약, 설정 한 줄, 번호별 결과, 전후 비교 시각).
+/// 모델의 마지막 답(JSON)을 읽는다 — 앞에 말을 붙였으면 끝의 답 객체만 읽고, 없으면 글 전체를 요약으로 쓴다. 돌려주는 값: (요약, 설정 한 줄, 번호별 결과, 전후 비교 시각).
 pub fn parse_final(text: &str) -> (String, Option<String>, Vec<Value>, Vec<f64>) {
     let t = text.trim();
     let t = t.strip_prefix("```json").or_else(|| t.strip_prefix("```JSON")).or_else(|| t.strip_prefix("```")).unwrap_or(t).trim();
     let t = t.strip_suffix("```").unwrap_or(t).trim();
-    match serde_json::from_str::<Value>(t) {
-        Ok(b) if b.is_object() => {
+    let whole = serde_json::from_str::<Value>(t).ok().filter(Value::is_object);
+    match whole.or_else(|| trailing_answer(t)) {
+        Some(b) => {
             let items = b["items"]
                 .as_array()
                 .map(|a| {
@@ -353,8 +354,18 @@ pub fn parse_final(text: &str) -> (String, Option<String>, Vec<Value>, Vec<f64>)
             let summary = b["summary"].as_str().filter(|s| !s.is_empty()).unwrap_or("끝났다.").to_string();
             (summary, b["settings"].as_str().filter(|s| !s.is_empty()).map(String::from), items, at)
         }
-        _ => (if text.trim().is_empty() { "끝났다.".into() } else { text.trim().to_string() }, None, vec![], vec![]),
+        None => (if text.trim().is_empty() { "끝났다.".into() } else { text.trim().to_string() }, None, vec![], vec![]),
     }
+}
+
+/// 글 끝에 붙은 답 객체 — `summary`가 글인 객체만 답으로 본다(다른 JSON·중괄호 때문에 사람에게 보일 글을 잃지 않는다).
+fn trailing_answer(t: &str) -> Option<Value> {
+    if !t.ends_with('}') {
+        return None;
+    }
+    // 왼쪽부터 처음 읽히는 것이 가장 바깥 객체다.
+    let b = t.match_indices('{').find_map(|(i, _)| serde_json::from_str::<Value>(&t[i..]).ok())?;
+    b["summary"].is_string().then_some(b)
 }
 
 fn image_png(ctx: &Ctx, path: &str) -> Option<Vec<u8>> {
@@ -516,6 +527,22 @@ mod tests {
         let (s, _, items, _) = parse_final("그냥 글이다");
         assert_eq!(s, "그냥 글이다");
         assert!(items.is_empty());
+    }
+
+    #[test]
+    fn 앞에_말이_붙은_답은_끝의_객체를_읽는다() {
+        let (s, ..) = parse_final("17×23 = 391 {\"summary\":\"17 곱하기 23은 391입니다.\",\"items\":[],\"compareAt\":[]}");
+        assert_eq!(s, "17 곱하기 23은 391입니다.");
+        let json = "{\"summary\":\"고쳤다\",\"settings\":\"세로\",\"items\":[{\"n\":1,\"status\":\"done\"}],\"compareAt\":[1.5]}";
+        for text in [format!("{{제목}}을 고쳤습니다.\n{json}"), format!("고쳤습니다.\n```json\n{json}\n```")] {
+            let (s, set, items, at) = parse_final(&text);
+            assert_eq!((s.as_str(), set.as_deref(), items.len(), at), ("고쳤다", Some("세로"), 1, vec![1.5]), "{text}");
+        }
+        for text in ["값은 {\"w\":3}", "값은 {\"a\":{\"summary\":\"x\"}}", "깨진 것 {\"summary\":\"x\",}", "{\"summary\":\"x\"} 뒤에 말"] {
+            let (s, _, items, _) = parse_final(text);
+            assert_eq!(s, text);
+            assert!(items.is_empty());
+        }
     }
 
     #[test]
