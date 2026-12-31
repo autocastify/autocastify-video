@@ -126,16 +126,17 @@ fn wait_running(sv: &Server, id: &str) {
 
 /// 살아 있는 프로세스 (pid, 부모, 명령줄).
 fn processes() -> Vec<(u32, u32, String)> {
-    std::fs::read_dir("/proc")
-        .unwrap()
-        .flatten()
-        .filter_map(|e| {
-            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-            let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
-            let mut rest = stat.rsplit_once(") ")?.1.split(' ');
-            let (state, parent) = (rest.next()?, rest.next()?.parse().ok()?);
-            let cmd = String::from_utf8_lossy(&std::fs::read(e.path().join("cmdline")).ok()?).replace('\0', " ");
-            (state != "Z").then_some((pid, parent, cmd))
+    // /proc은 맥에 없다. `ww`는 긴 명령줄이 잘리지 않게 한다.
+    let o = Command::new("ps").args(["-axww", "-o", "pid=,ppid=,state=,command="]).output().unwrap();
+    assert!(o.status.success(), "ps: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout)
+        .lines()
+        .filter_map(|line| {
+            let field = |s: &'_ str| s.trim_start().split_once(' ').map(|(a, b)| (a.to_owned(), b.to_owned()));
+            let (pid, rest) = field(line)?;
+            let (parent, rest) = field(&rest)?;
+            let (state, cmd) = field(&rest)?;
+            (!state.starts_with('Z')).then_some((pid.parse().ok()?, parent.parse().ok()?, cmd.trim_start().to_owned()))
         })
         .collect()
 }
