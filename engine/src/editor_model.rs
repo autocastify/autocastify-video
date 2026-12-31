@@ -37,6 +37,8 @@ pub struct ModelCfg {
     pub model: String,
     /// 모델 API 키(`VIDEO_EDITOR_API_KEY`, 없으면 `ANTHROPIC_API_KEY`).
     key: Option<String>,
+    /// 키가 없을 때 사용자가 할 일(`VIDEO_EDITOR_KEY_HELP`) — 있으면 환경 변수·AI 앱 안내 대신 이 글을 낸다.
+    key_help: Option<String>,
     /// 모델 API 주소(`ANTHROPIC_BASE_URL`, 기본 `https://api.anthropic.com`).
     pub base_url: String,
     /// 상대를 정하지 않았고 키도 없어 AI 앱이 된 경우.
@@ -71,6 +73,7 @@ impl ModelCfg {
             ai_url: env("AUTOCAST_AI_URL").unwrap_or_else(|| "http://127.0.0.1:3330".into()).trim_end_matches('/').to_string(),
             model: env("VIDEO_EDITOR_MODEL").unwrap_or_else(|| "claude-sonnet-5-5".into()),
             key,
+            key_help: env("VIDEO_EDITOR_KEY_HELP"),
             fallback,
             base_url: env("ANTHROPIC_BASE_URL").unwrap_or_else(|| "https://api.anthropic.com".into()).trim_end_matches('/').to_string(),
         }
@@ -80,12 +83,13 @@ impl ModelCfg {
     /// 오류 글은 사람이 할 일까지 말하고 키 값을 담지 않는다.
     pub fn ready(&self) -> ApiResult<()> {
         const KEY: &str = "VIDEO_EDITOR_API_KEY(또는 ANTHROPIC_API_KEY)";
+        let help = self.key_help.as_ref().map(|h| format!("모델 API 키가 없다 — {h}"));
         match self.provider {
-            Provider::Anthropic if self.key.is_none() => Err(ApiError::bad("MODEL_NOT_CONFIGURED", format!("모델 API 키가 없다 — 환경 변수 {KEY}를 준다"))),
+            Provider::Anthropic if self.key.is_none() => Err(ApiError::bad("MODEL_NOT_CONFIGURED", help.unwrap_or_else(|| format!("모델 API 키가 없다 — 환경 변수 {KEY}를 준다")))),
             Provider::Autocast if !reachable(&self.ai_url) => {
                 let url = &self.ai_url;
                 let why = if self.fallback {
-                    format!("모델 API 키가 없고 AI 앱({url})에도 닿지 않는다 — 환경 변수 {KEY}를 주거나 AI 앱을 띄운다(주소는 AUTOCAST_AI_URL)")
+                    help.unwrap_or_else(|| format!("모델 API 키가 없고 AI 앱({url})에도 닿지 않는다 — 환경 변수 {KEY}를 주거나 AI 앱을 띄운다(주소는 AUTOCAST_AI_URL)"))
                 } else {
                     format!("AI 앱({url})에 닿지 않는다 — AI 앱을 띄우거나 주소(AUTOCAST_AI_URL)를 고친다")
                 };
@@ -286,7 +290,7 @@ mod tests {
 
     #[test]
     fn 키는_디버그_출력에_없다() {
-        let cfg = ModelCfg { provider: Provider::Anthropic, ai_url: String::new(), model: "m".into(), key: Some("sk-secret".into()), base_url: String::new(), fallback: false };
+        let cfg = ModelCfg { provider: Provider::Anthropic, ai_url: String::new(), model: "m".into(), key: Some("sk-secret".into()), key_help: None, base_url: String::new(), fallback: false };
         assert!(!format!("{cfg:?}").contains("sk-secret"));
         assert!(cfg.ready().is_ok());
         let none = ModelCfg { key: None, ..cfg };

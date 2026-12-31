@@ -92,6 +92,7 @@ flowchart LR
 | `VIDEO_EDITOR_MODEL_PROVIDER` | 위 표 | `autocast` \| `anthropic` |
 | `VIDEO_EDITOR_API_KEY` / `ANTHROPIC_API_KEY` | (없음) | 모델 API 키(앞의 것이 먼저) |
 | `VIDEO_EDITOR_MODEL` | `claude-sonnet-5-5` | 직접 부를 때의 모델 |
+| `VIDEO_EDITOR_KEY_HELP` | (없음) | 키가 없을 때 사용자가 할 일. 주면 그 글이 `모델 API 키가 없다 — <값>`이 된다(환경 변수·AI 앱 안내 없이). AI 앱을 직접 고른 경우의 글은 그대로 |
 | `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | 모델 API 주소(시험용 가짜 서버로 바꿀 때) |
 | `AUTOCAST_AI_URL` | `http://127.0.0.1:3330` | AI 앱 주소(`autocast`일 때) |
 

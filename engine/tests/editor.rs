@@ -38,7 +38,7 @@ fn start(name: &str, env: &[(&str, &str)]) -> Server {
         assert!(ok.success());
     }
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_video"));
-    cmd.args(["serve", "--no-mcp", "--base"]).arg(&dir).arg("--data").arg(dir.join("data")).env("VIDEO_PORT", "0").env_remove("ANTHROPIC_API_KEY").env_remove("VIDEO_EDITOR_API_KEY").env_remove("VIDEO_EDITOR_MODEL_PROVIDER").env_remove("VIDEO_ALLOWED_ORIGINS").env_remove("VIDEO_EDITOR_DIR");
+    cmd.args(["serve", "--no-mcp", "--base"]).arg(&dir).arg("--data").arg(dir.join("data")).env("VIDEO_PORT", "0").env_remove("ANTHROPIC_API_KEY").env_remove("VIDEO_EDITOR_API_KEY").env_remove("VIDEO_EDITOR_MODEL_PROVIDER").env_remove("VIDEO_ALLOWED_ORIGINS").env_remove("VIDEO_EDITOR_DIR").env_remove("VIDEO_EDITOR_KEY_HELP");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -417,6 +417,48 @@ fn 모델을_못_부르면_까닭을_알리고_말을_받지_않으며_닿으면
     assert_eq!(v["modelReady"], json!(false), "{v}");
     assert!(v["modelReason"].as_str().unwrap().contains("ANTHROPIC_API_KEY"), "{v}");
     let sv = start("haskey", &[("ANTHROPIC_API_KEY", "test-key-not-real")]);
+    let v = api(&sv, "GET", "/editor/engine", None).1;
+    assert_eq!((&v["modelReady"], &v["modelReason"]), (&json!(true), &Value::Null), "{v}");
+}
+
+#[test]
+fn 모델_키가_없을_때_할_일_글을_바깥에서_받는다() {
+    const HELP: &str = "설정 화면에서 키를 넣는다";
+    const KEY: &str = "VIDEO_EDITOR_API_KEY(또는 ANTHROPIC_API_KEY)";
+    let url = format!("http://127.0.0.1:{}", closed_port());
+    let reason = |name: &str, env: &[(&str, &str)]| {
+        let mut all = vec![("AUTOCAST_AI_URL", url.as_str())];
+        all.extend_from_slice(env);
+        let sv = start(name, &all);
+        let why = api(&sv, "GET", "/editor/engine", None).1["modelReason"].clone();
+        let (s, v) = api(&sv, "POST", "/editor/threads/t1/messages", Some(&json!({"text": "만들어줘"})));
+        if !why.is_null() {
+            assert_eq!(v["error"]["message"], why, "{v}");
+        }
+        (s, v["error"]["code"].clone(), why)
+    };
+    let direct = ("VIDEO_EDITOR_MODEL_PROVIDER", "anthropic");
+    let help = ("VIDEO_EDITOR_KEY_HELP", HELP);
+    let want = json!(format!("모델 API 키가 없다 — {HELP}"));
+
+    // 값을 주면 키가 없어서 나는 두 글이 그 값이 된다. 코드·상태는 그대로.
+    assert_eq!(reason("help-direct", &[direct, help]), (400, json!("MODEL_NOT_CONFIGURED"), want.clone()));
+    assert_eq!(reason("help-fallback", &[help]), (409, json!("MODEL_UNAVAILABLE"), want));
+
+    // 값이 없거나 빈 글이면 전과 같다.
+    let old_direct = json!(format!("모델 API 키가 없다 — 환경 변수 {KEY}를 준다"));
+    let old_fallback = json!(format!("모델 API 키가 없고 AI 앱({url})에도 닿지 않는다 — 환경 변수 {KEY}를 주거나 AI 앱을 띄운다(주소는 AUTOCAST_AI_URL)"));
+    assert_eq!(reason("nohelp-direct", &[direct]).2, old_direct);
+    assert_eq!(reason("nohelp-fallback", &[]).2, old_fallback);
+    assert_eq!(reason("blank-direct", &[direct, ("VIDEO_EDITOR_KEY_HELP", "  ")]).2, old_direct);
+    assert_eq!(reason("blank-fallback", &[("VIDEO_EDITOR_KEY_HELP", "")]).2, old_fallback);
+
+    // AI 앱을 직접 고른 것은 키 문제가 아니다.
+    let chosen = reason("help-chosen", &[("VIDEO_EDITOR_MODEL_PROVIDER", "autocast"), help]).2;
+    assert_eq!(chosen, json!(format!("AI 앱({url})에 닿지 않는다 — AI 앱을 띄우거나 주소(AUTOCAST_AI_URL)를 고친다")));
+
+    // 키가 있으면 값이 있어도 이 글이 나오지 않는다.
+    let sv = start("help-haskey", &[help, ("ANTHROPIC_API_KEY", "test-key-not-real")]);
     let v = api(&sv, "GET", "/editor/engine", None).1;
     assert_eq!((&v["modelReady"], &v["modelReason"]), (&json!(true), &Value::Null), "{v}");
 }
